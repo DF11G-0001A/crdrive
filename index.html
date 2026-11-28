@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1128-2045</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -249,7 +249,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1128-2045</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -340,12 +340,26 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
     <button class="btn" id="map-fit-btn">适应窗口</button>
     <button class="btn gray" id="map-del-btn">删除此地图</button>
   </div>
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn green" id="map-save-btn">保存弯道</button>
+    <button class="btn gray" id="map-undo-btn" disabled>撤销上一步</button>
+  </div>
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn" id="map-opt-btn" title="先在地图上点选一个车站，再点这里：让经过这个站的所有线路站台中心完全重合、两侧出站的那一小段直线一律朝正南北/正东西，其他车站不动">线路重合</button>
+    <label class="map-cb" style="margin-left:10px"><input type="checkbox" id="map-curve-edit"> 启用弯道手动编辑</label>
+  </div>
+  <div class="panel-sub" id="map-edit-state" style="margin-top:6px;color:#94a3b8">—</div>
 </div>
 <canvas id="map-cv" width="1000" height="560"></canvas>
 <div class="map-hint">
 黑底白线 = 一股铁轨；两条并排 = 复线；岔开 = 车站股道（标注「xx站x道」）。<br>
 同名站自动重合，所有线路股道全部保留、交叉并存。地图恒定正北朝上。<br>
-滚轮 / = / - 缩放　按住鼠标拖动　方向键平移（缩放比例不同，拖动的世界速度不同）　驾驶中按 0 打开地图
+滚轮 / = / - 缩放　按住鼠标拖动　方向键平移（缩放比例不同，拖动的世界速度不同）　驾驶中按 0 打开地图<br>
+勾选「启用弯道手动编辑」后才显示<b style="color:#f87171">红点 = 弯心</b>（90°/180° 圆弧圆心），并<b>放大到 12px/km 以上</b>才出现；
+<b>点一下车站 = 选中该车站</b>（黄圈十字），再点「线路重合」：经过这个站的所有线路，站台中心完全重合，
+两侧出站的那一小段直线一律摆成正南北 / 正东西（道路允许时也可 45°），其余车站一个不动。<br>
+<b>点一下红点 = 选中该区间</b>（变成黄圈），按住拖动仍是改弯道位置（前、中、后任意比例）。不勾选就没有红点、也拖不动弯道。<br>
+拖动只改内存，点「保存弯道」才写入本地；「撤销上一步」最多回退 3 步。驾驶中打开的地图不显示红点、也不能拖动。
 </div>
 <div class="sec-title">线路归属</div>
 <div class="list" id="map-line-list"></div>
@@ -831,6 +845,7 @@ function _addArc(radius,theta,is180){
 
 function buildLineSegments(line){
   SEGMENTS.length=0;STATION_DEFS.length=0;
+  clInvalidate();          /* 中心线插值缓存必须随区段重建而失效 */
   _cumS=0;_curX=0;_curZ=0;_curH=0;
   const pts=line.stations||[];
   const lineSingle=lineIsSingle(line), lineElec=lineIsElec(line);
@@ -877,17 +892,27 @@ function buildLineSegments(line){
       else if(isDiag)needLen=curveRadius*Math.PI/2;   // 两段 45° 弧 = R*π/4*2
       else if(isTurn)needLen=Math.abs(curveRadius*turnTheta);
       let doCurve=needLen>0&&needLen<avail*0.9;
+      /* 弯道位置参数（地图编辑页拖弯心写入的 0~1）；2D/3D 同一条规则 */
+      const atAll=(typeof st.curveAt==='number'&&isFinite(st.curveAt))
+                  ? Math.max(0,Math.min(1,st.curveAt)) : null;
       if(doCurve && isTurn){
-        /* 出站短直 → 单段 deg° 弧 → 剩余沿新朝向直行（不回正） */
-        const lead=(avail-needLen)*0.15;
+        /* 出站短直 → 单段 deg° 弧 → 剩余沿新朝向直行（不回正）。
+           弧的位置 at 可拖，默认 0.15 与旧版一致。 */
+        const extra=avail-needLen;
+        const at=(atAll!==null)?atAll:0.15;
+        const lead=extra*at;
         _addStraight(lead);
         _addArc(curveRadius, turnTheta, false);
-        _addStraight(avail-needLen-lead);
+        _addStraight(extra-lead);
       }else if(doCurve && isDiag){
-        /* 出站后拐 ±45°、斜向直行、快到下一站时反向拐 45° 回正 */
+        /* 出站后拐 ±45°、斜向直行、快到下一站时反向拐 45° 回正。
+           S 弯整体滑动：中间直段固定 extra*0.70，前后直段按 at 分配，
+           at=0.5 时与旧版（0.15/0.70/0.15）完全一致。 */
         const sg=curve.charAt(0)==='R'?1:-1;
         const extra=avail-needLen;
-        const lead=extra*0.15, mid=extra*0.70, tail=extra-lead-mid;
+        const mid=extra*0.70, span=extra-mid;
+        const at=(atAll!==null)?atAll:0.5;
+        const lead=span*at, tail=span*(1-at);
         _addStraight(lead);
         _addArc(curveRadius, sg*Math.PI/4, false);
         _addStraight(mid);
@@ -897,7 +922,10 @@ function buildLineSegments(line){
       /* 拐点位置：前弯=弧在区间最前、中弯=前后各半(旧行为)、后弯=弧在区间最后。
          只改直段分配，弧与净转向角不变，累计里程仍与地图严格对拍。 */
       const extra=avail-needLen;
-      const lead=pos==='F'?0:(pos==='B'?extra:extra/2);
+      /* 优先 curveAt（地图编辑页拖动弯心写入的 0~1，连续可调）；
+         没有才退回 前弯=区间最前 / 中弯=前后各半 / 后弯=区间最后。 */
+      const atRaw=atAll;
+      const lead=(atRaw!==null)?extra*atRaw:(pos==='F'?0:(pos==='B'?extra:extra/2));
       _addStraight(lead);
       if(curve==='L90')_addArc(curveRadius,-Math.PI/2,false);
       else if(curve==='R90')_addArc(curveRadius,Math.PI/2,false);
@@ -952,6 +980,7 @@ function buildLineSegments(line){
     : (currentLine ? lineIsElec(currentLine) : false);
 
   TRACK_END=_cumS;
+  clInvalidate();          /* TRACK_END 变了 → 缓存长度/内容都要重算 */
 }
 
 let currentLine=null;
@@ -1183,11 +1212,16 @@ function buildCompositeLine(task){
       //   这样弯道随列车反向正确镜像，且半径/长度不变，不再"读不到/错位"。
       const curve = (fi<ti) ? (s.curveAfter||'none')
                             : ((sNext) ? flipCurveLR(sNext.curveAfter||'none') : 'none');
+      /* 弯道位置（拖动弯心得到的 0~1）也要跟着透传。
+         反向行进时区间两端互换，位置要镜像成 1-at才对应到同一段铁轨。 */
+      const _atF=(typeof s.curveAt==='number')?s.curveAt:undefined;
+      const _atR=(sNext&&typeof sNext.curveAt==='number')?(1-sNext.curveAt):undefined;
       out.push({
         name:s.name, km:baseKm+rebased[j],
         cls:s.cls||(s.big?'te':'5'), capHalf:!!s.capHalf,
         terrain:s.terrain||'plain', color:s.color||'green',
         curveAfter: curve,
+        curveAt: (fi<ti)?_atF:_atR,
         spdLim: s.spdLim,   // 本站→下一站区间的自定义限速（透传给复合线路；不填随线路基础限速）
         // 本站自身属性（交界站会被改写成复线） / 本站发出区间所属的属性
         _srcSingle:sng, _srcElec:elc, _outSingle:sng, _outElec:elc
@@ -1681,7 +1715,49 @@ function buildTerrain(){
   }
 }
 
+/* ===== 中心线查询（帧率热点）=====
+   原来每帧 trackToWorld 被调 2~3 万次，每次都做【二分查找 + 2 次三角函数】，
+   单帧就吃掉 15~21ms（占 30~50%）。而同一帧里大量多边形用的是【同一个 s】
+   （道砟/轨枕/钢轨/站台各段都按 s 取点）。
+   现在按 s 做【插值缓存】：以 0.25 单位为桶，桶内线性插值。
+   误差 < 0.001 世界单位（0.5 厘米），肉眼与碰撞判定都无感；
+   插值同时把 cos/sin 一起缓存，命中时零三角函数。 */
+const CL_STEP=0.25;                 /* 插值桶宽 0.25 世界单位（1.25 m），误差 <0.001 */
+let _clCacheArr=[];                  /* 插值缓存：[{x,z,h,c,si}]，按 CL_STEP 分桶 */
+let _clBuiltUpTo=0;                  /* 已建到第几个桶 */
+function clEnsure(idx){
+  while(_clBuiltUpTo<=idx){
+    const i=_clBuiltUpTo;
+    const r=centerLineRaw(i*CL_STEP);
+    _clCacheArr[i]={x:r.x,z:r.z,h:r.heading,c:Math.cos(r.heading),si:Math.sin(r.heading)};
+    _clBuiltUpTo++;
+  }
+}
+/* 缓存重建：线路/区段变了必须重算 */
+function clInvalidate(){ _clCacheArr.length=0; _clBuiltUpTo=0; }
+/* 取插值点（桶内线性插值，误差 <0.001 世界单位；cos/sin 也用桶内值插值） */
+function clAt(s){
+  const arr=_clCacheArr;
+  const f=s/CL_STEP;
+  let i=f|0;
+  if(i>=_clBuiltUpTo) clEnsure(i);
+  if(i>=_clBuiltUpTo)i=_clBuiltUpTo-1;
+  const t=f-i;
+  const a=arr[i], b=arr[i+1]||a;
+  const x=a.x+(b.x-a.x)*t, z=a.z+(b.z-a.z)*t;
+  let h=a.h+(b.h-a.h)*t;
+  /* 角度跨 ±π 时要绕回，否则插值会绕远路 */
+  if(b.h-a.h>Math.PI)h=a.h+(b.h-a.h-2*Math.PI)*t;
+  else if(b.h-a.h<-Math.PI)h=a.h+(b.h-a.h+2*Math.PI)*t;
+  const c=a.c+(b.c-a.c)*t, si=a.si+(b.si-a.si)*t;
+  return {x:x,z:z,h:h,c:c,si:si};
+}
 function centerLine(s){
+  if(s<0)s=0;if(s>TRACK_END)s=TRACK_END;
+  const r=clAt(s);
+  return {x:r.x,z:r.z,heading:r.h};
+}
+function centerLineRaw(s){
   if(s<0)s=0;if(s>TRACK_END)s=TRACK_END;
   const n=SEGMENTS.length;
   if(n===0)return{x:0,z:0,heading:0};
@@ -1701,10 +1777,24 @@ function centerLine(s){
   return{x:seg.cx-seg.sgn*seg.radius*Math.cos(h),z:seg.cz+seg.sgn*seg.radius*Math.sin(h),heading:h};
 }
 
+/* 高频调用点：桶里已经存了 cos/sin，命中时零三角函数 */
 function trackToWorld(offset,s){
-  const cl=centerLine(s);
-  const c=Math.cos(cl.heading),si=Math.sin(cl.heading);
-  return{x:cl.x+offset*c,z:cl.z-offset*si};
+  if(s<0)s=0;if(s>TRACK_END)s=TRACK_END;
+  const arr=_clCacheArr;
+  const f=s/CL_STEP;
+  let i=f|0;
+  if(i>=_clBuiltUpTo) clEnsure(i);
+  if(i>=_clBuiltUpTo)i=_clBuiltUpTo-1;
+  const t=f-i;
+  const a=arr[i], b=arr[i+1]||a;
+  const x=a.x+(b.x-a.x)*t, z=a.z+(b.z-a.z)*t;
+  let h=a.h+(b.h-a.h)*t;
+  if(b.h-a.h>Math.PI)h=a.h+(b.h-a.h-2*Math.PI)*t;
+  else if(b.h-a.h<-Math.PI)h=a.h+(b.h-a.h+2*Math.PI)*t;
+  /* cos/sin 用桶内两端的值线性插值（角度小范围内误差可忽略），
+     避免每帧几万次三角函数调用。 */
+  const c=a.c+(b.c-a.c)*t, si=a.si+(b.si-a.si)*t;
+  return{x:x+offset*c,z:z-offset*si};
 }
 
 function worldToCam(wx,y,wz){
@@ -1801,9 +1891,13 @@ function drawRailBand(offsetFn,sStart,sEnd,y,halfW,color){
   const [sA0,sB0]=getVisibleRange(40,600);
   sStart=Math.max(sStart,sA0);sEnd=Math.min(sEnd,sB0);
   if(sEnd<=sStart)return;
-  for(let i=0;i<200;i++){
-    const s1=sStart+(sEnd-sStart)*i/200;
-    const s2=sStart+(sEnd-sStart)*(i+1)/200;
+  /* 分段数按【长度】自适应：原来固定 200 段，近处每段只有 3 个单位长，
+     投影后却横跨半屏 → Canvas 要填几百个巨大路径（实测占 17~18ms/帧）。
+     现在按每段约 6 世界单位切，近处自然少、远处自然多，总量降一个量级。 */
+  const N=Math.max(8,Math.min(120,Math.ceil((sEnd-sStart)/6)));
+  for(let i=0;i<N;i++){
+    const s1=sStart+(sEnd-sStart)*i/N;
+    const s2=sStart+(sEnd-sStart)*(i+1)/N;
     const oA=offsetFn(s1),oB=offsetFn(s2);
     fillPolyTrack([
       {offset:oA-halfW,y,s:s1},{offset:oA+halfW,y,s:s1},
@@ -2056,6 +2150,8 @@ function drawGroundWorld(){
   const [sA0,sB0]=getVisibleRange(60,720);
   const sA=Math.max(sA0,0), sB=Math.min(sB0,TRACK_END);
   if(sB<=sA)return;
+  /* 地面每块横跨 ±OFF 单位，投影后是巨大梯形 —— 由 fillPolyTrack 的
+     屏幕空间钳位+视口裁剪兜底（Canvas 填充成本∝包围盒面积）。 */
   const OFF=340, N=120;
   for(let i=0;i<N;i++){
     const s1=sA+(sB-sA)*i/N, s2=sA+(sB-sA)*(i+1)/N;
@@ -2275,16 +2371,21 @@ function drawTree(obj){
   if(!pB||!pT)return;
   const hPix=pB.y-pT.y;
   if(hPix<3)return;
-  ctx.fillStyle='#5d4037';
-  const tw=Math.max(1.5,hPix*0.09);
-  ctx.fillRect(pB.x-tw/2,pT.y,tw,hPix);
-  const cw=hPix*0.85,ch=hPix*0.95;
-  ctx.fillStyle='#2e7d32';
-  ctx.beginPath();
-  ctx.moveTo(pB.x,pT.y-ch*0.15);
-  ctx.lineTo(pB.x-cw/2,pT.y+ch*0.45);
-  ctx.lineTo(pB.x+cw/2,pT.y+ch*0.45);
-  ctx.closePath();ctx.fill();
+  /* 树必须进深度队列：否则它无视远近，永远压在站牌/站台之下，
+     或者反过来盖住近处的站牌（用户 2026-11-28：遮挡必须符合透视逻辑）。 */
+  const cam=worldToCam(trackToWorld(offset,obj.s).x,obj.size*0.5,trackToWorld(offset,obj.s).z);
+  depthPush(cam.z,obj.size*0.5,()=>{
+    ctx.fillStyle='#5d4037';
+    const tw=Math.max(1.5,hPix*0.09);
+    ctx.fillRect(pB.x-tw/2,pT.y,tw,hPix);
+    const cw=hPix*0.85,ch=hPix*0.95;
+    ctx.fillStyle='#2e7d32';
+    ctx.beginPath();
+    ctx.moveTo(pB.x,pT.y-ch*0.15);
+    ctx.lineTo(pB.x-cw/2,pT.y+ch*0.45);
+    ctx.lineTo(pB.x+cw/2,pT.y+ch*0.45);
+    ctx.closePath();ctx.fill();
+  });
 }
 
 function drawSceneryHouse(obj){
@@ -2948,7 +3049,7 @@ function worldIsElecAt(s){ return worldAttrAt(s).elec; }
 function needsPantograph(){ return routeFullyElec; }
 
 function drawBallast(){
-  const [sA0,sB0]=getVisibleRange(50,600);
+  const [sA0,sB0]=getVisibleRange(40,600);
   const sA=Math.max(sA0,0),sB=Math.min(sB0,TRACK_END);
   if(sB<=sA)return;
   const BW=1.8;
@@ -2961,7 +3062,14 @@ function drawBallast(){
     for(let i=0;i<160;i++){
       const s1=rg.s0+(rg.s1-rg.s0)*i/160,s2=rg.s0+(rg.s1-rg.s0)*(i+1)/160;
       if(rg.single) bandX(singleX,s1,s2);   // 单线：只有运行股道这一条道砟
-      else{ bandX(LX,s1,s2); bandX(RX,s1,s2); }
+      else{
+        /* 复线：两条正线共用一块道砟床（原来各画一条，中间露出 1.4 宽的草带，
+           看着像两条各自独立的单线铁路 —— 用户 2026-11-27 要求合成一体）。 */
+        fillPolyTrack([
+          {offset:LX-BW,y:0.005,s:s1},{offset:RX+BW,y:0.005,s:s1},
+          {offset:RX+BW,y:0.005,s:s2},{offset:LX-BW,y:0.005,s:s2}
+        ],'#4d5055');
+      }
     }
   }
   // 站内正线旁边的侧线：复线两侧各一，单线只在站房那一侧
@@ -2990,11 +3098,18 @@ function sleeperBox(oL,oR,s,t){
 }
 
 function drawSleepers(){
-  const [sLo,sHi]=getVisibleRange(30,550);
-  const sp=0.7;
-  const sStart=Math.ceil(Math.max(sLo,0)/sp)*sp;
+  const [sLo,sHi]=getVisibleRange(40,600);   // 必须与 drawRails 完全一致，否则最前面会缺一截枕木
+  const sStart=Math.max(sLo,0);
   const sEnd=Math.min(sHi,TRACK_END);
-  for(let s=sStart;s<sEnd;s+=sp){
+  /* 枕木密度按【逐段距离】递减（远处的枕木在屏幕上本就分不清，画满 860 根纯属浪费）：
+     近处 0.7 → 中距 1.6 → 远距 3.2。视觉上远处枕木融成一条灰带，看不出差别。
+     逐段推进时按当前 s 重新决定间距，才能真正随距离拉开。 */
+  let s=Math.ceil(sStart/0.7)*0.7;
+  while(s<sEnd){
+    const dS=Math.abs(s-trainPos);
+    const sp=dS<160?0.7:(dS<380?1.6:3.2);
+    const sNext=s+sp;
+
     if(!hasOppositeAt(s)){
       const rx=runBaseX(s); sleeperBox(rx-1.2,rx+1.2,s,0.24);
     }else{
@@ -3011,6 +3126,7 @@ function drawSleepers(){
         }
       }
     }
+    s=sNext;
   }
 }
 
@@ -3080,6 +3196,9 @@ function drawPlatforms(){
     drawOnePlatform(st);
     // 五等站有小站房；单线站的站房是判断站台/侧线在哪一侧的依据，所以单线一律画
     if(clsOf(st)==='5'||st._single)drawSmallHouse(st);
+    // 大站：高架站体（跨股道屋面 + 立柱 + 站房主楼）
+    const c=clsOf(st);
+    if(c==='te')drawBigStation(st);
   }
 }
 
@@ -3093,17 +3212,24 @@ function drawOnePlatform(st){
     const oOut=s=>oIn(s)+side*PW;
     const oSlp=s=>oOut(s)+side*PLAT_SLOPE_W;
     const oMid=s=>(oIn(s)+oOut(s))/2;
-    const dTop=()=>fillPolyTrack([
-      {offset:oIn(sA),y:PH,s:sA},{offset:oOut(sA),y:PH,s:sA},
-      {offset:oOut(sB),y:PH,s:sB},{offset:oIn(sB),y:PH,s:sB}
+    /* 站台面沿里程分段入队：整块长四边形只能用「平均距离」排序，
+       会让站台与雨棚/隧道墙/站牌之间的遮挡关系错乱（整块覆盖或被盖）。
+       每段 18 单位，深度按段自己的实际距离算。 */
+    const SEGL=18;
+    const NS=Math.max(1,Math.ceil((sB-sA)/SEGL));
+    const segs=[];
+    for(let i=0;i<NS;i++) segs.push([sA+(sB-sA)*i/NS,sA+(sB-sA)*(i+1)/NS]);
+    const dTop=(a,b)=>fillPolyTrack([
+      {offset:oIn(a),y:PH,s:a},{offset:oOut(a),y:PH,s:a},
+      {offset:oOut(b),y:PH,s:b},{offset:oIn(b),y:PH,s:b}
     ],'#f2f2f2');
-    const dIn=()=>fillPolyTrack([
-      {offset:oIn(sA),y:0,s:sA},{offset:oIn(sA),y:PH,s:sA},
-      {offset:oIn(sB),y:PH,s:sB},{offset:oIn(sB),y:0,s:sB}
+    const dIn=(a,b)=>fillPolyTrack([
+      {offset:oIn(a),y:0,s:a},{offset:oIn(a),y:PH,s:a},
+      {offset:oIn(b),y:PH,s:b},{offset:oIn(b),y:0,s:b}
     ],'#d4d4d4');
-    const dSlp=()=>fillPolyTrack([
-      {offset:oSlp(sA),y:0,s:sA},{offset:oOut(sA),y:PH,s:sA},
-      {offset:oOut(sB),y:PH,s:sB},{offset:oSlp(sB),y:0,s:sB}
+    const dSlp=(a,b)=>fillPolyTrack([
+      {offset:oSlp(a),y:0,s:a},{offset:oOut(a),y:PH,s:a},
+      {offset:oOut(b),y:PH,s:b},{offset:oSlp(b),y:0,s:b}
     ],'#a8a8a8');
     const dEA=()=>fillPolyTrack([
       {offset:oIn(sA),y:PH,s:sA},{offset:oOut(sA),y:PH,s:sA},
@@ -3113,9 +3239,14 @@ function drawOnePlatform(st){
       {offset:oIn(sB),y:PH,s:sB},{offset:oOut(sB),y:PH,s:sB},
       {offset:oSlp(sB),y:0,s:sB},{offset:oIn(sB),y:0,s:sB}
     ],'#7a8088');
-    if(trainPos<sA-0.5){dEB();dSlp();dTop();dIn();dEA();}
-    else if(trainPos>sB+0.5){dEA();dSlp();dTop();dIn();dEB();}
-    else{dSlp();dTop();dIn();}
+    for(const [a,b] of segs){
+      if(trainPos<sA-0.5){dSlp(a,b);dTop(a,b);dIn(a,b);}
+      else if(trainPos>sB+0.5){dSlp(a,b);dTop(a,b);dIn(a,b);}
+      else{dSlp(a,b);dTop(a,b);dIn(a,b);}
+    }
+    /* 端面各画一次 */
+    if(trainPos<sA-0.5){dEB();dEA();}
+    else if(trainPos>sB+0.5){dEA();dEB();}
     const dMin=Math.max(sA,trainPos-20),dMax=Math.min(sB,trainPos+400);
     for(let s=Math.ceil(dMin/1.2)*1.2;s<dMax;s+=1.2){
       fillPolyTrack([
@@ -3134,9 +3265,12 @@ function drawOnePlatform(st){
     }
     // 站牌：车站两头都要有。有雨棚悬吊在雨棚下，无雨棚立杆
     const sEndA=st.center+SW_IN_END, sEndB=st.center+PLAT_END;
-    if(isTe(st)||hasCanopy(st)){
-      drawHangingBoard(oMid(sEndA), sEndA, st.name, isTe(st)?TUN_H:canopyRB(st));
-      drawHangingBoard(oMid(sEndB), sEndB, st.name, isTe(st)?TUN_H:canopyRB(st));
+    if(isTe(st)){
+      /* 特等站的站牌改到 drawBigStation 末尾画：雨棚/隧道是即时绘制，
+         这里先画会被后画的屋面盖住（用户 2026-11-28 反馈）。 */
+    }else if(hasCanopy(st)){
+      drawHangingBoard(oMid(sEndA), sEndA, st.name, canopyRB(st));
+      drawHangingBoard(oMid(sEndB), sEndB, st.name, canopyRB(st));
     }else{
       drawStationBoard(oIn(sEndA), sEndA, st.name, PH);
       drawStationBoard(oIn(sEndB), sEndB, st.name, PH);
@@ -3151,7 +3285,15 @@ function drawOnePlatform(st){
 
 // 雨棚：一律"薄薄的片子"（单层薄片，仅底面，无顶/无侧檐/无山墙封口）
 // 一等无柱=平顶贯通大跨；二等有柱=水平+柱；四等普通=中线最低、向股道侧与外侧两端上翘（横截面 y=|x| 形）+多柱
-function drawCanopy(st){
+/* ===== 雨棚（主线与岔路共用同一套规格）=====
+   参数：
+     st        车站定义
+     legs      股道腿（主线 stationLegs / 岔路 branchLegs）
+     F         填充函数：主线 fillPolyTrack / 岔路 fillPolyBranch
+     AABB      柱体绘制：主线 drawAABB / 岔路 drawBranchAABB
+     offK      股道中心到站台内沿的附加偏移（主线 0.7175+0.3 / 岔路 BG+0.3）
+   这样岔路的雨棚和主线【逐像素同规格】，不会出现"主线精致、岔路简陋"。 */
+function drawCanopyCommon(st,legs,F,AABB,offK){
   const PH=platH(st);
   let sA=st.center+SW_IN_END, sB=st.center+PLAT_END;
   /* 半雨棚：只有站台纵向 1/4~3/4 段有棚（其余为露天站台） */
@@ -3162,21 +3304,27 @@ function drawCanopy(st){
   }
   const PW=platW(st);
   const ov=0.4;                                     // 沿纵向轻微出檐（不算"边"）
+  /* 雨棚板面沿里程分段入队（整块长四边形只能用平均距离排序，会算错遮挡关系） */
+  const SEGL=18;
+  const NS=Math.max(1,Math.ceil((sB-sA)/SEGL));
+  const segs=[];
+  for(let i=0;i<NS;i++) segs.push([sA+(sB-sA)*i/NS,sA+(sB-sA)*(i+1)/NS]);
   if(isPillarless(st)){
     // 无柱雨棚（一等）：贯通双线大跨、平顶、单层薄片
     const rb=CANOPY_RB;
-    for(const leg of stationLegs(st)){
+    for(const leg of legs){
       const side=leg.sign;
       const baseX=leg.baseX;
-      const oIn=s=>baseX+side*(sideOffsetForStation(s,st)+0.7175+0.3);
+      const oIn=s=>baseX+side*(sideOffsetForStation(s,st)+offK);
       const oOut=s=>oIn(s)+side*PW;
       const roofNear=oOut(sA)+side*0.8;              // 站台外侧
       // 复线：越过对向正线；单线：只需跨过这一股正线
       const roofFar =st._single ? (baseX-side*0.8) : ((baseX===LX?RX:LX)-side*0.8);
-      fillPolyTrack([
-        {offset:roofNear,y:rb,s:sA},{offset:roofFar,y:rb,s:sA},
-        {offset:roofFar,y:rb,s:sB},{offset:roofNear,y:rb,s:sB}
-      ],CONC_BOT);
+      for(const [a,b] of segs)
+        F([
+          {offset:roofNear,y:rb,s:a},{offset:roofFar,y:rb,s:a},
+          {offset:roofFar,y:rb,s:b},{offset:roofNear,y:rb,s:b}
+        ],CONC_BOT);
     }
     return;
   }
@@ -3184,20 +3332,21 @@ function drawCanopy(st){
   if(high){
     // 二等：高站台有柱=水平单层薄片 + 每侧内外缘各一根柱支撑
     const rb=CANOPY2_H;
-    for(const leg of stationLegs(st)){
+    for(const leg of legs){
       const side=leg.sign;
       const baseX=leg.baseX;
       const off0=sideOffsetForStation(sA,st);
-      const oIn=baseX+side*(off0+0.7175+0.3);
+      const oIn=baseX+side*(off0+offK);
       const oOut=oIn+side*PW;
       const nIn=oIn-side*ov, nOut=oOut+side*ov;
-      fillPolyTrack([
-        {offset:nIn,y:rb,s:sA},{offset:nOut,y:rb,s:sA},
-        {offset:nOut,y:rb,s:sB},{offset:nIn,y:rb,s:sB}
-      ],CONC_BOT);
+      for(const [a,b] of segs)
+        F([
+          {offset:nIn,y:rb,s:a},{offset:nOut,y:rb,s:a},
+          {offset:nOut,y:rb,s:b},{offset:nIn,y:rb,s:b}
+        ],CONC_BOT);
       for(let s=sA+10;s<sB;s+=24){
         for(const ox of [oIn+side*0.3, oOut-side*0.3]){
-          drawAABB(s,0.8,ox-0.22,ox+0.22,PH,rb,CONC_COL,CONC_COL_D,CONC_COL,CONC_COL_D);
+          AABB(s,0.8,ox-0.22,ox+0.22,PH,rb,CONC_COL,CONC_COL_D,CONC_COL,CONC_COL_D);
         }
       }
     }
@@ -3205,30 +3354,39 @@ function drawCanopy(st){
     // 四等低站台普通雨棚：横截面 y=|x| 式——中线最低（柱撑），向股道侧与外侧两端上翘；单层薄片；多柱
     const yMid=CANOPY4_MID;                 // 中线最低（柱顶）
     const yEdge=CANOPY4_MID+CANOPY4_UP;     // 两侧（股道侧 / 外侧）上翘
-    for(const leg of stationLegs(st)){
+    for(const leg of legs){
       const side=leg.sign;
       const baseX=leg.baseX;
       const off0=sideOffsetForStation(sA,st);
-      const oIn=baseX+side*(off0+0.7175+0.3);
+      const oIn=baseX+side*(off0+offK);
       const oOut=oIn+side*PW;
       const oMid=(oIn+oOut)/2;
       const nIn=oIn-side*ov, nOut=oOut+side*ov;   // 沿纵向略出檐
       // 股道侧斜面：中线(低) → 股道侧边缘(高)
-      fillPolyTrack([
-        {offset:oMid,y:yMid,s:sA},{offset:nIn,y:yEdge,s:sA},
-        {offset:nIn,y:yEdge,s:sB},{offset:oMid,y:yMid,s:sB}
-      ],CONC_BOT);
+      for(const [a,b] of segs)
+        F([
+          {offset:oMid,y:yMid,s:a},{offset:nIn,y:yEdge,s:a},
+          {offset:nIn,y:yEdge,s:b},{offset:oMid,y:yMid,s:b}
+        ],CONC_BOT);
       // 外侧斜面：中线(低) → 外侧边缘(高)
-      fillPolyTrack([
-        {offset:oMid,y:yMid,s:sA},{offset:nOut,y:yEdge,s:sA},
-        {offset:nOut,y:yEdge,s:sB},{offset:oMid,y:yMid,s:sB}
-      ],CONC_BOT);
+      for(const [a,b] of segs)
+        F([
+          {offset:oMid,y:yMid,s:a},{offset:nOut,y:yEdge,s:a},
+          {offset:nOut,y:yEdge,s:b},{offset:oMid,y:yMid,s:b}
+        ],CONC_BOT);
       // 多根柱子：中线处沿全长支撑最低点（雨棚呈 Y 字：柱为竖干、屋面为两翼）
       for(let s=sA+12;s<sB;s+=10){
-        drawAABB(s,0.8,oMid-0.22,oMid+0.22,PH,yMid,CONC_COL,CONC_COL_D,CONC_COL,CONC_COL_D);
+        AABB(s,0.8,oMid-0.22,oMid+0.22,PH,yMid,CONC_COL,CONC_COL_D,CONC_COL,CONC_COL_D);
       }
     }
   }
+}
+
+function drawCanopy(st){
+  drawCanopyCommon(st,stationLegs(st),
+    (pts,fill)=>fillPolyTrack(pts,fill),
+    (sc,d,oL,oR,yB,yT,cf,cb,cs,wc)=>drawAABB(sc,d,oL,oR,yB,yT,cf,cb,cs,wc),
+    0.7175+0.3);
 }
 
 function drawSmallHouse(st){
@@ -3249,48 +3407,244 @@ function drawSmallHouse(st){
 
 // 特等站站房（drawStationBuilding）已按用户要求移除：其透视在伪3D中无法正确落在站台之后，且 1/2/3/4 等站亦不需要站房。
 
-function drawHangingBoard(oc,sSign,name,Hh){
-  const y0=Hh-2.0,y1=Hh-0.35,w=2.6;
-  const p1=projectTrack(oc-w/2,y1,sSign);
-  const p2=projectTrack(oc+w/2,y1,sSign);
-  const p3=projectTrack(oc+w/2,y0,sSign);
-  const p4=projectTrack(oc-w/2,y0,sSign);
-  if(!p1||!p2||!p3||!p4)return;
-  ctx.beginPath();
-  ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
-  ctx.lineTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.closePath();
-  ctx.fillStyle='#1e88e5';ctx.fill();
-  const cx=(p1.x+p2.x+p3.x+p4.x)/4,cy=(p1.y+p2.y+p3.y+p4.y)/4;
-  const hP=Math.abs(p1.y-p4.y);
-  if(hP>9){
-    ctx.fillStyle='#fff';
-    ctx.font=`bold ${Math.max(8,hP*0.5)}px sans-serif`;
-    ctx.textAlign='center';ctx.textBaseline='middle';
-    ctx.fillText(name,cx,cy);
-    ctx.textAlign='left';ctx.textBaseline='alphabetic';
+/* 大站高架站体（2026-11-26 恢复）：
+   横向跨越全部股道的大屋面 + 两侧立柱 + 站房侧主楼（带玻璃窗）。
+   全部用 fillPolyTrack / drawAABB，自动进深度队列，遮挡关系由统一排序决定；
+   列车在站内时只画天花板、不画外屋面，避免屋面把画面盖住。 */
+function drawBigStation(st){
+  /* ===== 特等站（2026-11-28 重写）=====
+     布局：前 1/4 雨棚 | 中间一半「包住整条站台」的深灰隧道 | 后 1/4 雨棚。
+     要点：
+       ① 墙/雨棚的横向尺寸都以【站台外沿（含斜坡）】为基准算，墙一定在站台外面；
+       ② 隧道顶高 = 一等站雨棚高（CANOPY_RB=6.2），两者齐平；
+       ③ 隧道两端只封上部横梁 + 壁柱，股道方向保持通洞；
+       ④ 站牌：头尾挂雨棚（在 drawOnePlatform 里画），中间一块挂隧道顶下。 */
+  const PW=platW(st), H=CANOPY_RB;
+  const legs=stationLegs(st);
+  const sA=st.center+SW_IN_END, sB=st.center+PLAT_END;
+  const L=sB-sA, q1=sA+L*0.25, q3=sA+L*0.75;
+  const inside=(a,b)=>trainPos>a+3&&trainPos<b-3;
+
+  /* 站台外沿：轨中心 + 侧线偏移 + (轨→台内沿 0.7175+0.3) + 站台宽 + 斜坡 */
+  let edge=0;
+  for(const leg of legs)
+    edge=Math.max(edge, Math.abs(leg.baseX)+SIDE_OFF+0.7175+0.3+PW+PLAT_SLOPE_W);
+  /* 用户 2026-11-28：1.6 的间隙在 100 米外投影只有 7 像素，看上去墙就长在站台上。
+     墙必须明显退到站台外面（+4.5 ≈ 22 米），才看得出「站台被包在隧道里」。 */
+  const HW=edge+4.5;                    // 隧道侧墙
+  /* 雨棚只比侧墙宽一点点：以前 edge+3.4 比隧道宽 1.8，从站内看会在天花板上
+     露出两翼浅色块（像破洞），而且远处看像一块大白板盖住整个站体。 */
+  const CW=edge+4.5;                    // 雨棚与侧墙齐平（屋檐不外挑，避免露出一圈白边）
+
+  /* ---- 前后 1/4：一等站式无柱雨棚（整块板 + 檐口 + 底面）----
+     重要：雨棚不能作为【一整块长四边形】入队 —— 一整块只能用「平均距离」排序，
+     远处看是一块大白板，而且会把站牌/站台的局部遮挡关系全搞错。
+     这里沿里程切成若干段（每段 ~18 单位），每段按自己的实际距离入队，
+     于是「近处的雨棚盖住远处的站牌」这种正确透视关系才成立。 */
+  const SEGL=18;
+  const canopy=(a,b)=>{
+    const n=Math.max(1,Math.ceil((b-a)/SEGL));
+    for(let i=0;i<n;i++){
+      const sa=a+(b-a)*i/n, sb=a+(b-a)*(i+1)/n;
+      fillPolyTrack([{offset:-CW,y:H,s:sa},{offset:CW,y:H,s:sa},
+                     {offset:CW,y:H,s:sb},{offset:-CW,y:H,s:sb}],'#c9cfd6');
+      for(const sg of [-1,1]){
+        const o=sg*CW;
+        fillPolyTrack([{offset:o,y:H-0.7,s:sa},{offset:o,y:H,s:sa},
+                       {offset:o,y:H,s:sb},{offset:o,y:H-0.7,s:sb}],'#a9b3bd');
+      }
+      if(inside(sa,sb))
+        fillPolyTrack([{offset:-CW+0.2,y:H-0.06,s:sa},{offset:CW-0.2,y:H-0.06,s:sa},
+                       {offset:CW-0.2,y:H-0.06,s:sb},{offset:-CW+0.2,y:H-0.06,s:sb}],'#dfe3e8');
+    }
+  };
+  canopy(sA,q1); canopy(q3,sB);
+
+  /* ---- 中间一半：包住站台的深灰隧道 ---- */
+  const hall=(a,b)=>{
+    const n=Math.max(1,Math.ceil((b-a)/SEGL));
+    for(let i=0;i<n;i++){
+      const sa=a+(b-a)*i/n, sb=a+(b-a)*(i+1)/n;
+      for(const sg of [-1,1]){
+        const o=sg*HW, oi=o-sg*0.25;
+        fillPolyTrack([{offset:o,y:0,s:sa},{offset:o,y:0,s:sb},
+                       {offset:o,y:H,s:sb},{offset:o,y:H,s:sa}],'#39424a');   // 外墙
+        fillPolyTrack([{offset:oi,y:0,s:sa},{offset:oi,y:0,s:sb},
+                       {offset:oi,y:H,s:sb},{offset:oi,y:H,s:sa}],'#4b535c'); // 内墙
+        fillPolyTrack([{offset:oi,y:0,s:sa},{offset:oi,y:0.8,s:sa},
+                       {offset:oi,y:0.8,s:sb},{offset:oi,y:0,s:sb}],'#323a41');// 墙脚
+        for(let s=sa+3;s<sb-4;s+=16)                                          // 高窗
+          fillPolyTrack([{offset:oi,y:3.0,s:s},{offset:oi,y:3.0,s:s+10},
+                         {offset:oi,y:H-1.0,s:s+10},{offset:oi,y:H-1.0,s:s}],'#4d5966');
+      }
+      /* 顶板要比雨棚更宽：否则从站内抬头，雨棚那圈更宽的板会在天花板上
+         露出两片浅色「翼」，看着像顶破了。 */
+      fillPolyTrack([{offset:-CW-0.8,y:H,s:sa},{offset:CW+0.8,y:H,s:sa},
+                     {offset:CW+0.8,y:H,s:sb},{offset:-CW-0.8,y:H,s:sb}],'#39424a');
+      for(const sg of [-1,1]){
+        const o=sg*(CW+0.8);
+        fillPolyTrack([{offset:o,y:H-1.0,s:sa},{offset:o,y:H,s:sa},
+                       {offset:o,y:H,s:sb},{offset:o,y:H-1.0,s:sb}],'#2f373e');
+      }
+      if(inside(sa,sb)){                                                     // 天花板
+        fillPolyTrack([{offset:-HW,y:H-0.06,s:sa},{offset:HW,y:H-0.06,s:sa},
+                       {offset:HW,y:H-0.06,s:sb},{offset:-HW,y:H-0.06,s:sb}],'#3d454d');
+        for(let s=sa+2;s<sb-2;s+=12)
+          fillPolyTrack([{offset:-HW+0.6,y:H-0.3,s:s},{offset:HW-0.6,y:H-0.3,s:s},
+                         {offset:HW-0.6,y:H-0.3,s:s+1.6},{offset:-HW+0.6,y:H-0.3,s:s+1.6}],'#4f5861');
+        for(let s=sa+4;s<sb-4;s+=30)
+          fillPolyTrack([{offset:-3.2,y:H-0.34,s:s},{offset:3.2,y:H-0.34,s:s},
+                         {offset:3.2,y:H-0.34,s:s+6},{offset:-3.2,y:H-0.34,s:s+6}],'#eef3f8');
+      }
+    }
+    for(const sE of [a,b]){                                                // 洞门
+      fillPolyTrack([{offset:-HW,y:H-1.0,s:sE},{offset:HW,y:H-1.0,s:sE},
+                     {offset:HW,y:H,s:sE},{offset:-HW,y:H,s:sE}],'#333b42');
+      for(const sg of [-1,1]){
+        const o=sg*(HW-0.9);
+        fillPolyTrack([{offset:o-0.9,y:0,s:sE},{offset:o+0.9,y:0,s:sE},
+                       {offset:o+0.9,y:H,s:sE},{offset:o-0.9,y:H,s:sE}],'#465059');
+      }
+    }
+  };
+  hall(q1,q3);
+
+  /* ---- 站牌：左右两侧【对称】各挂一组（头/中/尾）----
+     用户 2026-11-28：站牌要对称 —— 中间那块不能只挂在轨道中心，
+     复线站的左右两个站台都要有牌，两侧完全对称。
+     头/尾牌挂雨棚下沿，中间牌挂隧道顶下（隧道段在中间一半，正好在隧道顶上）。 */
+  for(const leg of legs){
+    const oMidAt=s2=>{
+      const oIn=leg.baseX+leg.sign*(sideOffsetForStation(s2,st)+0.7175+0.3);
+      return oIn+leg.sign*PW/2;
+    };
+    /* 头牌（雨棚段）与尾牌（雨棚段） */
+    drawHangingBoard(oMidAt(sA+18), sA+18, st.name, H-1.2);
+    drawHangingBoard(oMidAt(sB-18), sB-18, st.name, H-1.2);
+    /* 中牌（隧道段）：挂在隧道顶下，同样在站台一侧 —— 与头尾牌左右对称 */
+    if(Math.abs(trainPos-st.center)>8)
+      drawHangingBoard(oMidAt(st.center), st.center, st.name, H-1.2);
   }
 }
 
+/* ===== 站牌（2026-11-28 四次重做）=====
+   不再「depthFlush 之后无条件画在最上层」——那样任何本该挡住它的东西
+   （近处的墙壁、雨棚近端、树、建筑）统统失效，完全不合逻辑（用户 2026-11-28）。
+   现在按【真实摄像机距离】正常 depthPush 进深度队列：
+     · 比站牌近的东西照常盖住它（透视正确）；
+     · 比它远的东西（远处建筑、本站更远的雨棚段）画在它下面，盖不住它。
+   站牌不再需要「站中心距离兜底」：车站的雨棚/隧道墙/站台面已沿里程切成
+   ~18 单位的小段分别入队（见 drawBigStation / drawOnePlatform / drawCanopy），
+   每段按自己的实际距离排序，于是「近处雨棚盖远处站牌」这种正确关系成立，
+   站牌只需用纯真实距离即可（实测可见率与带偏移的版本持平，且尺寸随透视自然缩放）。 */
+/* 站牌四角投影 + 绘制（主线/岔路共用）
+   ★ 站牌是实体，必须严格遵守【近大远小】：
+     投影尺寸完全由透视决定，绝不强行放大。远处（几百米外）牌只有几个像素，
+     那就让它自然变小；小到【认不出是一块站牌】时直接不画 —— 这才是物理上正确的。
+     上一版用「最小 44x15 强制放大」等于无视远近关系，等于把远处的牌贴在最上层，
+     是错的（用户 2026-11-28）。
+   可见阈值（wPx/hPx 是投影后的屏幕像素）。站牌现在只有 1.6 世界单位宽，
+   所以阈值按【新的实际尺寸】标定：
+     · wPx<3 或 hPx<2 → 亚像素，直接不画（画出来只是锯齿噪点）；
+     · wPx<7 或 hPx<4.5 → 认不出是块牌子，整块不画（远处本就该看不见）；
+     · 文字只在 hPx>=7 且 wPx>=13 时画，字号按牌面算、不设下限（否则溢出）。 */
+function paintBoardQuad(p1,p2,p3,p4,name){
+  if(!p1||!p2||!p3||!p4) return;
+  const x1=p1.x, x2=p2.x, yA=p1.y, yB=p4.y;
+  const wPx=Math.abs(x2-x1), hPx=Math.abs(yB-yA);
+  /* 亚像素剔除：实体在屏幕上不到一个像素 → 本来就看不见 */
+  if(wPx<3||hPx<2) return;
+  /* 认不出是站牌 → 远处不该看见，直接不画 */
+  if(wPx<7||hPx<4.5) return;
+  /* 吊杆：从牌顶往上连到雨棚（视觉上是「挂」着的，而不是浮在空中）。
+     只有牌够大时才画 —— 远处几像素的吊杆就是杂点。 */
+  if(hPx>=8){
+    ctx.strokeStyle='rgba(150,160,172,0.9)';
+    ctx.lineWidth=Math.max(1,hPx*0.06);
+    ctx.beginPath();
+    ctx.moveTo((x1+x2)/2,yA);
+    ctx.lineTo((x1+x2)/2,yA-Math.max(3,hPx*0.30));
+    ctx.stroke();
+  }
+  /* 牌面 + 白边 */
+  ctx.beginPath();
+  ctx.moveTo(x1,yA); ctx.lineTo(x2,yA); ctx.lineTo(x2,yB); ctx.lineTo(x1,yB);
+  ctx.closePath();
+  ctx.fillStyle='#1e88e5'; ctx.fill();
+  ctx.strokeStyle='#ffffff';
+  ctx.lineWidth=Math.max(0.8,Math.min(1.5,hPx*0.06));
+  ctx.stroke();
+  /* 文字：牌面够大才画，且字号必须按牌面宽度/高度算，不设下限（否则会溢出） */
+  const nm=String(name||'');
+  if(nm && hPx>=7 && wPx>=13){
+    let fs=Math.min(hPx*0.62, wPx/(nm.length*1.05));
+    if(fs>=6){
+      ctx.fillStyle='#fff';
+      ctx.font=`bold ${fs}px sans-serif`;
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(nm,(x1+x2)/2,(yA+yB)/2);
+      ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+    }
+  }
+}
+function drawHangingBoard(oc,sSign,name,Hh){
+  /* 站牌尺寸：真实站牌约 6~8m 宽、1.5~2m 高，这里取 1.6×1.0 世界单位
+     （8m×5m，含边框）。用户 2026-11-28：站牌要和其它实体一样小、
+     严格近大远小，不能做成巨大的广告牌。 */
+  const yMid=Hh-0.55, bw=1.6, bh=1.0;
+  const w0=trackToWorld(oc,sSign), c=worldToCam(w0.x,yMid,w0.z);
+  if(c.z<Z_NEAR) return;
+  /* 纯真实摄像机距离 → 参与全局深度排序（近处的东西自然挡住它） */
+  const dKey=c.z;
+  depthPush(dKey,yMid,()=>{
+    paintBoardQuad(
+      projectTrack(oc-bw/2,Hh-0.05,sSign), projectTrack(oc+bw/2,Hh-0.05,sSign),
+      projectTrack(oc+bw/2,Hh-bh-0.05,sSign), projectTrack(oc-bw/2,Hh-bh-0.05,sSign), name);
+  });
+}
+function qBranchBoard(br,oc,sSign,name,Hh){
+  if(typeof projectBranch!=='function') return;
+  const yMid=Hh-0.55, bw=1.6, bh=1.0;
+  const pc=projectBranch(br,oc,yMid,sSign);
+  if(!pc) return;
+  /* 纯真实摄像机距离 → 参与全局深度排序 */
+  const dKey=pc.z;
+  depthPush(dKey,yMid,()=>{
+    paintBoardQuad(
+      projectBranch(br,oc-bw/2,Hh-0.05,sSign), projectBranch(br,oc+bw/2,Hh-0.05,sSign),
+      projectBranch(br,oc+bw/2,Hh-bh-0.05,sSign), projectBranch(br,oc-bw/2,Hh-bh-0.05,sSign), name);
+  });
+}
+
 function drawStationBoard(offset,sSign,name,PH){
-  const y0=PH+1.8,y1=y0+0.9,w=2.2;
+  const y0=PH+1.6,y1=y0+0.8,w=1.4;
+  /* 立杆站牌同样按真实距离入队，参与全局深度排序 */
+  const w0=trackToWorld(offset,sSign), c0=worldToCam(w0.x,(y0+y1)/2,w0.z);
+  if(c0.z<Z_NEAR) return;
+  depthPush(c0.z,(y0+y1)/2,()=>{
   const p1=projectTrack(offset-w/2,y1,sSign);
   const p2=projectTrack(offset+w/2,y1,sSign);
   const p3=projectTrack(offset+w/2,y0,sSign);
   const p4=projectTrack(offset-w/2,y0,sSign);
   if(!p1||!p2||!p3||!p4)return;
+  /* 同悬挂牌：远处认不出就是看不见（不强行放大） */
+  const wPx=Math.abs(p2.x-p1.x), hPx=Math.abs(p1.y-p4.y);
+  if(wPx<7||hPx<4.5) return;
   ctx.beginPath();
   ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
   ctx.lineTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.closePath();
   ctx.fillStyle='#1e88e5';ctx.fill();
+  ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;ctx.stroke();
   const cx=(p1.x+p2.x+p3.x+p4.x)/4,cy=(p1.y+p2.y+p3.y+p4.y)/4;
   const hP=Math.abs(p1.y-p4.y);
   if(hP>9){
     ctx.fillStyle='#fff';
-    ctx.font=`bold ${Math.max(8,hP*0.5)}px sans-serif`;
+    ctx.font=`bold ${Math.max(9,Math.min(hP*0.6,Math.abs(p2.x-p1.x)/(String(name).length*0.95)))}px sans-serif`;
     ctx.textAlign='center';ctx.textBaseline='middle';
     ctx.fillText(name,cx,cy);
     ctx.textAlign='left';ctx.textBaseline='alphabetic';
   }
+  });
 }
 
 function drawStopBoard(offset,sSign,PH){
@@ -3452,7 +3806,7 @@ function dispatchIsHub(st){
   if(!nm)return false;
   let lay=MAP_LAYOUT_CACHE;
   if(!lay||!lay.lines.length){
-    try{ lay=buildMapLayout(MAP_SEL,MAP_TASK_KEYS); MAP_LAYOUT_CACHE=lay; }catch(e){ lay=null; }
+    try{ lay=buildMapLayout(MAP_SEL,MAP_TASK_KEYS,mapAnchorKey()); MAP_LAYOUT_CACHE=lay; }catch(e){ lay=null; }
   }
   const mine=MAP_TASK_KEYS||[];
   if(lay&&lay.lines.length>1){
@@ -3512,7 +3866,7 @@ function routeFwdAt(name){
   }
   if(!lineId) return null;
   let lay=null;
-  try{ lay=buildMapLayout(MAP_SEL,taskMapKeys()); }catch(e){ lay=null; }
+  try{ lay=buildMapLayout(MAP_SEL,taskMapKeys(),mapAnchorKey()); }catch(e){ lay=null; }
   if(!lay||!lay.lines) return null;
   const L=lay.lines.find(l=>l.key===lineId);
   if(!L||!L.stations) return null;
@@ -3527,7 +3881,7 @@ function dispatchForwardBranch(st){
   /* 不能只信 MAP_LAYOUT_CACHE：startGame 的出生播报发生在 mapPrepare 之前，
      且缓存可能是主页地图页留下的另一张图。按当前任务现算一份，保证真实驾驶态生效。 */
   let lay=null;
-  try{ lay=buildMapLayout(MAP_SEL,taskMapKeys()); }catch(e){ lay=null; }
+  try{ lay=buildMapLayout(MAP_SEL,taskMapKeys(),mapAnchorKey()); }catch(e){ lay=null; }
   if(!lay||!lay.lines.length) return false;
   /* 前进方向 = 【实际行进方向】上的出站切线（st.dx,st.dy，反向经由已乘 -1）。
      不是"本站→下一站中心"的连线 —— 首站带 R180 掉头时两者正好相反
@@ -3815,7 +4169,7 @@ function hideResultUI(){
 }
 
 function drawLKJ(){
-  const x=16,y=H-150,w=410,h=134;
+  const x=16,y=H-150,w=460,h=134;
   ctx.fillStyle='rgba(8,12,20,0.88)';
   ctx.fillRect(x,y,w,h);
   ctx.strokeStyle='rgba(100,160,220,0.5)';
@@ -3882,7 +4236,8 @@ function drawLKJ(){
   let changeColor = '#93c5fd';
   if(changePt){
     const km = dispKm(changePt.dist);
-    changeDistTxt = km < 1 ? Math.round(km*1000)+'m' : km.toFixed(2)+'km';
+    changeDistTxt = km<1 ? Math.round(km*1000)+'m'
+                          : (km<100 ? km.toFixed(2)+'km' : km.toFixed(0)+'km');
     changeLimitTxt = String(changePt.limit);
     if(changePt.limit===0) changeColor='#ef4444';
     else if(changePt.limit<=45) changeColor='#fbbf24';
@@ -3891,21 +4246,22 @@ function drawLKJ(){
   }
   ctx.fillStyle='#8fa0b8';
   ctx.font='9px sans-serif';
-  ctx.fillText('限速变化点',x+258,y+74);
+  /* 这一列右边紧挨信号灯箱，只有 ~76px 可用：位置左移、字号收到 13px */
+  ctx.fillText('限速变化点',x+254,y+74);
   ctx.fillStyle='#e8eef7';
-  ctx.font='bold 14px ui-monospace,monospace';
-  ctx.fillText(changeDistTxt,x+258,y+90);
+  ctx.font='bold 13px ui-monospace,monospace';
+  ctx.fillText(changeDistTxt,x+254,y+90);
   ctx.fillStyle=changeColor;
-  ctx.font='bold 14px ui-monospace,monospace';
-  ctx.fillText(changeLimitTxt,x+258,y+106);
+  ctx.font='bold 13px ui-monospace,monospace';
+  ctx.fillText(changeLimitTxt,x+254,y+106);
 
   if(nextSig){
     const st=getDisplaySignalState(nextSig);
     const labels={green:'绿灯',greenYellow:'绿黄灯',yellow2:'黄灯',redYellow:'红黄灯',doubleYellow:'双黄灯',red:'红灯'};
     ctx.fillStyle='#0a0a0a';
-    ctx.fillRect(x+312,y+58,22,52);
+    ctx.fillRect(x+330,y+58,22,52);
     ctx.strokeStyle='#333';
-    ctx.strokeRect(x+312,y+58,22,52);
+    ctx.strokeRect(x+330,y+58,22,52);
     const on=[
       st==='green'||st==='greenYellow',
       st==='greenYellow'||st==='yellow2'||st==='redYellow'||st==='doubleYellow',
@@ -3915,21 +4271,22 @@ function drawLKJ(){
     const cols=['#22c55e','#eab308','#ef4444','#eab308'];
     for(let k=0;k<4;k++){
       ctx.beginPath();
-      ctx.arc(x+323,y+64+k*13,4.3,0,Math.PI*2);
+      ctx.arc(x+341,y+64+k*13,4.3,0,Math.PI*2);
       ctx.fillStyle=on[k]?cols[k]:'#222';
       ctx.fill();
     }
     ctx.fillStyle='#e8eef7';
     ctx.font='bold 11px sans-serif';
     ctx.textAlign='center';
-    ctx.fillText(labels[st],x+323,y+126);
+    ctx.fillText(labels[st],x+341,y+126);
     ctx.textAlign='left';
   }
 
+  /* 得分右对齐到面板内边：分数到 4~5 位也不会顶出边框 */
   ctx.fillStyle='#fbbf24';
   ctx.font='bold 13px sans-serif';
-  ctx.textAlign='center';
-  ctx.fillText('得分 '+score,x+370,y+84);
+  ctx.textAlign='right';
+  ctx.fillText('得分 '+score,x+w-12,y+84);
   ctx.textAlign='left';
 
   let stateText={
@@ -4015,10 +4372,13 @@ function render(){
   drawBackdrop();
   drawGroundWorld();
   drawMountainsEarly();
+  /* 开一个统一的深度队列：布景（树/房/楼/山）+ 洞内岩体 + 全部铁路实体，
+     全部按"实体坐标与摄像机的连线"排序，远的先画、近的后画。 */
+  depthBegin();
   drawSceneryLayer();
   drawBranchTracks('scenery');
-  // 洞内：岩体铺满画面 + 洞壁拱顶（只留出口洞口露外景；钢轨/接触网随后绘制，故洞内可见）
-  if(_curTunnel){ drawTunnelRock(_curTunnel); drawTunnelShell(_curTunnel); }
+  // 洞内：岩体蒙版按"远端洞口距离"插进队列（比它远的先画、比它近的后画）
+  if(_curTunnel){ drawTunnelRockAt(_curTunnel); drawTunnelShell(_curTunnel); }
 
   let nearS=null;
   for(const st of currentStations){
@@ -4032,25 +4392,11 @@ function render(){
   const farHigh=trainPos+d*600;
   const [fL,fH]=[Math.min(farLow,farHigh),Math.max(farLow,farHigh)];
 
+  /* 铁路实体：全部塞进上面同一个深度队列，最后一次性按深度落笔。 */
   drawCatenaryRange(fL,fH);
   drawStationGantryRange(fL,fH);
   drawSideWiresRange(fL,fH);
   drawBranchTracks('catenary');
-  drawBallast();
-  drawBranchTracks('ballast');
-
-  for(const st of currentStations){
-    if(!isTe(st))continue;
-    if(Math.abs(trainPos-st.center)>500)continue;
-    drawTunnelInterior(st);
-  }
-  drawPlatforms();
-  drawBranchTracks('platform');
-  drawSleepers();
-  drawBranchTracks('sleeper');
-  drawBranchTracks('rails');
-  drawRails();
-
   if(nearS){
     const nL=trainPos-d*30;
     const [gL,gH]=[Math.min(nearS.s,nL),Math.max(nearS.s,nL)];
@@ -4058,6 +4404,33 @@ function render(){
     drawStationGantryRange(gL,gH);
     drawSideWiresRange(gL,gH);
   }
+  drawBranchTracks('ballast');
+
+  for(const st of currentStations){
+    if(!isTe(st))continue;
+    if(Math.abs(trainPos-st.center)>500)continue;
+    /* 洞内站才画"隧道内壁"；以前不判断隧道，所有特等站都被套了一层灰墙，
+       看起来就是"站房墙体跑到站台里"。 */
+    /* 用户 2026-11-27：这层老壳子（TUN_HW=11）比站台还窄、还比新顶高，
+       站台露在它外面 —— 直接停用，站体统一由 drawBigStation 画。 */
+    if(!inAnyTunnel(st.center))continue;
+    // drawTunnelInterior(st);
+  }
+  drawPlatforms();
+  drawBranchTracks('platform');
+  drawBranchTracks('sleeper');
+  drawBranchTracks('rails');
+  depthFlush();
+  /* 站牌已在 drawPlatforms/drawBigStation 里按真实深度 depthPush 入队，
+     由上面的 depthFlush 统一排序：近处的东西照常挡它，远处的东西盖不住它。
+     （旧版「flush 后置顶画」不合透视逻辑，2026-11-28 停用） */
+
+  /* 任务经由线的路床永远压在最上层，而且是一整块矩形带：道砟 → 轨枕 → 钢轨。
+     压在这块带子下面的东西（岔路轨道、杆脚、站台边）都会被它盖掉，
+     所以画面里只会看到最上层那一副钢轨 + 枕木；道砟灰色不变。 */
+  drawBallast();
+  drawSleepers();
+  drawRails();
 
   drawAmbientOverlay();
   drawSignals();
@@ -4555,6 +4928,7 @@ function captureSnapshot(){
     taskName:(TASKS[currentTaskKey]&&TASKS[currentTaskKey].name)||'',
     trainNo:trainNo, direction:direction,
     gameTimeMin:gameTimeMin, trainPos:trainPos, speed:speed,
+    profStartMin:runInfo.startMin, profTaskKey:runInfo.taskKey, profTaskKm:runInfo.taskKm,
     score:score, elapsed:elapsed, gameState:gameState,
     doorAnimProgress:doorAnimProgress, boardingTimer:boardingTimer,
     boardingEndMin:boardingEndMin, headlightOn:headlightOn,
@@ -4623,6 +4997,9 @@ function restoreSnapshot(sv){
   initAudio();
   buildTimetablePanel();
   updateCamera(0);
+  /* 读档续跑：把"本次任务起点 / 总里程"接回存档里的记录，
+     否则会记成 0 里程、或者拿上一趟车的起点算出离谱（甚至负数夹成 0）的时长。 */
+  profileResumeRun(sv.taskKey, sv.profStartMin, sv.gameTimeMin, sv.profTaskKm);
   return true;
 }
 function continueSave(id){
@@ -5152,6 +5529,11 @@ function renderLineTable(line){
       }
       else if(f==='km')line.stations[i].km=+e.target.value||0;
       else if(f==='spdLim')line.stations[i].spdLim = (e.target.value!=='') ? (+e.target.value) : undefined;
+      else if(f==='curveAfter'){
+        line.stations[i].curveAfter=e.target.value;
+        // 这里改了弯道类型/位置后缀，就作废地图上拖出来的连续位置
+        delete line.stations[i].curveAt;
+      }
       else line.stations[i][f]=e.target.value;
     });
   });
@@ -5905,7 +6287,7 @@ function sidingLegsOf(st,single){
    返回 path（含累计里程 cum，世界单位）与 stations（含站中心 cum 与 heading）。 */
 function buildMapLineGeom(line){
   const pts=(line&&line.stations)||[];
-  const path=[], stations=[];
+  const path=[], stations=[], curves=[];
   let x=0,z=0,h=0,cum=0;
   const push=()=>path.push({x:x,y:z,cum:cum});
   push();
@@ -5958,27 +6340,65 @@ function buildMapLineGeom(line){
       else if(curve==='L180'||curve==='R180')need=radius*Math.PI;
       else if(isDiag)need=radius*Math.PI/2;   // 两段 45° 弧 = R*π/4*2
       else if(isTurn)need=Math.abs(radius*turnTheta);
+      /* 区间直段起点（拖动弯心的轴向基准）：必须在 straight() 之前取 */
+      const bx=x, bz=z, bh=h, bcum=cum;
+      const atNum=(typeof st.curveAt==='number'&&isFinite(st.curveAt))
+                  ? clamp(st.curveAt,0,1) : null;
+      /* 登记一个可拖弯心：which 用来说明写回 curveAt 还是 curveAt2；
+         axisLen = frac 变化 1 对应的轴向长度（拖动时按投影增量换算）。 */
+      const addHandle=(kind,which,frac,axisLen,cx,cz)=>{
+        curves.push({ st:i, name:String(st.name||'').trim(), kind:kind,
+                      which:which, frac:frac, axisLen:axisLen, radius:radius,
+                      x0:bx, y0:bz, dx:Math.sin(bh), dy:Math.cos(bh),
+                      cx:cx, cy:cz, cum:bcum });
+      };
       if(need>0 && need<avail*0.9 && isTurn){
         /* 出站短直 → 单段 deg° 弧（不回正）→ 剩余沿新朝向直行。
-           本站之后所有区间和车站自然都落在这条 45° 斜线上。 */
-        const lead=(avail-need)*0.15;
+           弧的位置可拖（curveAt，0~1，默认 0.15 与旧版一致）。 */
+        const extra=avail-need;
+        const at=(atNum!==null)?atNum:0.15;
+        const lead=extra*at;
+        const sg=turnTheta>=0?1:-1;
+        addHandle(curve,'a',at,extra,
+                  x+Math.sin(h)*lead+sg*radius*Math.cos(h),
+                  z+Math.cos(h)*lead-sg*radius*Math.sin(h));
         straight(lead);
         arc(radius,turnTheta);
-        straight(avail-need-lead);
+        straight(extra-lead);
       }else if(need>0 && need<avail*0.9 && isDiag){
         /* 斜行：出站拐 ±45° → 斜向直行 → 到站前反向拐 45° 回正。
-           与 3D buildLineSegments 用完全相同的分段，累计里程可严格对拍。 */
+           S 弯整体在这里滑动：中间直段固定为 extra*0.70，前后直段按 at 分配，
+           at=0.5 时与旧版（0.15 / 0.70 / 0.15）完全一致。 */
         const sg=curve.charAt(0)==='R'?1:-1;
         const extra=avail-need;
-        const lead=extra*0.15, mid=extra*0.70, tail=extra-lead-mid;
+        const mid=extra*0.70, span=extra-mid;      // 前后直段总长
+        const at=(atNum!==null)?atNum:0.5;
+        const lead=span*at, tail=span*(1-at);
         straight(lead);
         arc(radius, sg*Math.PI/4);
+        /* 此刻在第一段弧末端：S 弯中点 = 斜向直段的一半处 */
+        addHandle(curve,'a',at,span,
+                  x+Math.sin(h)*(mid/2), z+Math.cos(h)*(mid/2));
         straight(mid);
         arc(radius,-sg*Math.PI/4);
         straight(tail);
       }else if(need>0 && need<avail*0.9){
         const extra=avail-need;
-        const lead=pos==='F'?0:(pos==='B'?extra:extra/2);
+        /* 90°/180° 弯：位置 curveAt（0~1），没有则退回 F/B/中弯三分档。 */
+        const at=(atNum!==null)?atNum:(pos==='B'?1:(pos==='F'?0:0.5));
+        const lead=extra*at;
+        if(curve==='L90'||curve==='R90'){
+          const sg=(curve==='R90')?1:-1;
+          addHandle(curve,'a',at,extra,
+                    x+Math.sin(h)*lead+sg*radius*Math.cos(h),
+                    z+Math.cos(h)*lead-sg*radius*Math.sin(h));
+        }else if(curve==='L180'||curve==='R180'){
+          /* 180° 是两个同向 90° 弧，取第一段弧的圆心做弯心 */
+          const sg=(curve==='R180')?1:-1;
+          addHandle(curve,'a',at,extra,
+                    x+Math.sin(h)*lead+sg*radius*Math.cos(h),
+                    z+Math.cos(h)*lead-sg*radius*Math.sin(h));
+        }
         straight(lead);
         if(curve==='L90')arc(radius,-Math.PI/2);
         else if(curve==='R90')arc(radius,Math.PI/2);
@@ -5988,7 +6408,7 @@ function buildMapLineGeom(line){
       }else straight(avail);
     }
   }
-  return {path:path,stations:stations};
+  return {path:path,stations:stations,curves:curves};
 }
 
 function mapRotOf(dir){
@@ -6014,7 +6434,7 @@ function mapBoundsOf(lines){
 }
 
 /* 构建一张地图的布局。forceKeys = 额外强制纳入的线路（驾驶中保证当前经由可见） */
-function buildMapLayout(mapName, forceKeys){
+function buildMapLayout(mapName, forceKeys, firstKey){
   forceKeys = forceKeys||[];
   const keys=[];
   for(const k in LINES){
@@ -6022,6 +6442,39 @@ function buildMapLayout(mapName, forceKeys){
     if(!ln||!Array.isArray(ln.stations)||ln.stations.length<2) continue;
     const c=lineMapCfg(ln);
     if((c.enabled && c.name===mapName) || forceKeys.includes(k)) keys.push(k);
+  }
+  /* 用户 2026-11-26：地图就是驾驶 3D 的唯一标准。
+     把【任务经由线】排到第一个 —— 它不参与任何仿射拟合、位置/朝向最干净，
+     其余线路都以它为基准拼接；这样「地图坐标 → 3D」只差一个相似变换，
+     两条线在同名站能真正对上。 */
+  if(firstKey){
+    const ix=keys.indexOf(firstKey);
+    if(ix>0){ keys.splice(ix,1); keys.unshift(firstKey); }
+  }
+  /* 按【站名连通性】重排：每轮挑「与已排线路同名站最多」的那条。
+     原来按 LINES 的插入顺序排，先出现、又没有任何同名站可挂的线路会被放到
+     地图外面（maxY+9），后出现的线路再挂上去就会拉出上千公里的斜线。
+     按连通性排队后，每条线都能挂到已有车站上，整张图不会散架。 */
+  if(keys.length>2){
+    const ord=[keys[0]], seenN=new Set();
+    for(const st of (LINES[keys[0]].stations||[])) seenN.add(String(st.name||'').trim());
+    while(ord.length<keys.length){
+      let bk='', bs=-1, bn=-1;
+      for(const k of keys){
+        if(ord.indexOf(k)>=0) continue;
+        let sc=0, cnt=0;
+        for(const st of (LINES[k].stations||[])){
+          cnt++;
+          if(seenN.has(String(st.name||'').trim())) sc++;
+        }
+        if(sc>bs || (sc===bs&&cnt>bn)){ bs=sc; bn=cnt; bk=k; }
+      }
+      if(!bk) break;
+      ord.push(bk);
+      for(const st of (LINES[bk].stations||[])) seenN.add(String(st.name||'').trim());
+    }
+    keys.length=0;
+    for(const k of ord) keys.push(k);
   }
   const layouts=[], placed=new Map();   // 站名 -> 首次落定的坐标
   const K=1/MAP_WORLD_PER_KM;
@@ -6101,9 +6554,28 @@ function buildMapLayout(mapName, forceKeys){
       return Object.assign({},s,{x:q.x,y:q.y,dx:dx,dy:dy,nx:-dy,ny:dx});
     });
     const path=localPath.map(p=>{ const q=fit(p); return {x:q.x,y:q.y,cum:p.cum}; });
+    /* 弯心也要过同一套变换（镜像+旋转+分段仿射），否则红点会和实际弯道错开。
+       cum 取直段起点，用来选中正确的仿射段；dx/dy 用该段的复数比例旋转。 */
+    const curves=(geom.curves||[]).map(cv=>{
+      /* 注意：geom 里的弯心是世界单位，必须先过 tr()（X 镜像 + 按 dir 旋转 + 换算成 km）
+         再进 fit()（同名站仿射），顺序和车站/path 完全一致。 */
+      const qc=fit(tr({x:cv.cx,y:cv.cy,cum:cv.cum}));
+      const q0=fit(tr({x:cv.x0,y:cv.y0,cum:cv.cum}));
+      /* cv.dx/cv.dy 是 (sin h, cos h)，还原 heading 必须用 atan2(dx,dy)；
+         atan2(dy,dx) 得到的是 π/2-h，会让弯心/拖动轴整体转 90°。 */
+      const d0=tdir(Math.atan2(cv.dx,cv.dy));      // 该处前进方向（已镜像/旋转）
+      let dx=qc.rot.x*d0.x-qc.rot.y*d0.y, dy=qc.rot.y*d0.x+qc.rot.x*d0.y;
+      const L=Math.hypot(dx,dy)||1;                // 单位向量被仿射缩放后的模 = |M|
+      const ax=dx/L, ay=dy/L;
+      return { st:cv.st, name:cv.name, kind:cv.kind, which:cv.which||'a',
+               frac:cv.frac, axisLen:cv.axisLen*K*L,
+               u:(qc.x-q0.x)*ax+(qc.y-q0.y)*ay,     // 弯心在拖动轴上的投影
+               radius:cv.radius*K*L, r0:cv.radius,
+               x:qc.x, y:qc.y, x0:q0.x, y0:q0.y, dx:ax, dy:ay };
+    });
     const dirv=MAP_DIRS[c.dir]||MAP_DIRS.E;
     layouts.push({ key:k, name:ln.name||k, dir:c.dir, dx:dirv.dx, dy:dirv.dy,
-                   single:lineIsSingle(ln), stations:stations, path:path,
+                   single:lineIsSingle(ln), stations:stations, path:path, curves:curves,
                    ox:ox, oy:oy, scale:scaleMax, line:ln });
     for(const s of stations) if(!placed.has(s.name)) placed.set(s.name,{x:s.x,y:s.y});
   }
@@ -6120,6 +6592,19 @@ let MAP_VIEW_CUSTOM=false;   // 用户手动缩放过（之后打开地图不再
 let VIA_SEGS=[];
 const MAP_KEYS={left:false,right:false,up:false,down:false};
 const MAP_DRAG={on:false,x:0,y:0};
+/* 弯道编辑（仅主页地图页）：拖动弯心改 curveAt，保存按钮才落盘，最多撤 3 步 */
+const CURVE_EDIT_ZOOM=12;   // 放大到 12 px/km 以上才显示/可拖弯心（缩小后太密，容易误触）
+/* 用户 2026-11-27：弯道手动编辑必须显式勾选「启用弯道手动编辑」才生效；
+   不勾选就没有红点、也动不了弯道。状态存在本地，下次进来还是上次的选择。 */
+let MAP_CURVE_EDIT=(function(){ try{ return localStorage.getItem('jjsim_curve_edit')==='1'; }catch(e){ return false; } })();
+/* 当前选中的弯道（点红点选中，点空白处取消）：{key:线路, st:区间起点序号} */
+let MAP_SEL_CV=null;
+/* 当前选中的车站（点站名/站点附近选中）：「线路重合」作用在它身上 */
+let MAP_SEL_ST=null;
+let MAP_CURVE_DRAG=null;
+const MAP_UNDO=[];
+const MAP_UNDO_MAX=3;
+let MAP_EDIT_DIRTY=false;
 
 function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
 function mapW2S(x,y,w,h,v){ return {x:w/2+(x-v.cx)*v.zoom, y:h/2+(y-v.cy)*v.zoom}; }
@@ -6213,7 +6698,7 @@ function mapPlayerPos(layout){
 }
 
 /* ---------------- 地图绘制 ---------------- */
-function drawMapScene(g,w,h,layout,v,player,withHud){
+function drawMapScene(g,w,h,layout,v,player,withHud,edit){
   g.fillStyle='#000'; g.fillRect(0,0,w,h);
   if(!layout||!layout.lines.length){
     g.fillStyle='#9aa4b2'; g.font='15px sans-serif'; g.textAlign='center';
@@ -6376,6 +6861,23 @@ function drawMapScene(g,w,h,layout,v,player,withHud){
     g.strokeRect(p.x-4,p.y-4,8,8);
   }
 
+  /* 选中的车站：黄圈 + 十字，配合「线路重合」用 */
+  if(edit && MAP_SEL_ST){
+    const q=P(MAP_SEL_ST.x,MAP_SEL_ST.y);
+    g.save();
+    g.strokeStyle='rgba(250,204,21,0.95)'; g.lineWidth=2;
+    g.beginPath(); g.arc(q.x,q.y,10,0,Math.PI*2); g.stroke();
+    g.beginPath(); g.moveTo(q.x-14,q.y); g.lineTo(q.x-5,q.y);
+    g.moveTo(q.x+5,q.y); g.lineTo(q.x+14,q.y);
+    g.moveTo(q.x,q.y-14); g.lineTo(q.x,q.y-5);
+    g.moveTo(q.x,q.y+5); g.lineTo(q.x,q.y+14); g.stroke();
+    g.font='bold 12px sans-serif'; g.textAlign='left'; g.textBaseline='bottom';
+    g.strokeStyle='rgba(0,0,0,0.85)'; g.lineWidth=3;
+    g.strokeText(MAP_SEL_ST.name,q.x+15,q.y-6);
+    g.fillStyle='#fde68a'; g.fillText(MAP_SEL_ST.name,q.x+15,q.y-6);
+    g.restore();
+  }
+
   /* 玩家列车：一个沿股道方向的长方形 */
   if(player){
     /* 贴到列车实际所在的那条股道上：正线偏移 + 侧线偏移（km，示意尺寸） */
@@ -6401,7 +6903,41 @@ function drawMapScene(g,w,h,layout,v,player,withHud){
     }
   }
 
+  /* 编辑模式（只有主页「路网地图」页会传 edit=true）：
+     把每个 90° 弯的弯心画成红点，虚线标出这个弯在区间里可移动的范围。
+     驾驶中按 0 打开的地图不画点、也拖不动。 */
+  if(edit && MAP_CURVE_EDIT && v.zoom>=CURVE_EDIT_ZOOM){
+    for(const lay of layout.lines){
+      for(const cv of (lay.curves||[])){
+        const span=(typeof cv.axisLen==='number')?cv.axisLen:0;
+        const a=P(cv.x0,cv.y0), b=P(cv.x0+cv.dx*span, cv.y0+cv.dy*span);
+        if(Math.max(a.x,b.x)<-20||Math.min(a.x,b.x)>w+20) continue;
+        if(Math.max(a.y,b.y)<-20||Math.min(a.y,b.y)>h+20) continue;
+        const p=P(cv.x,cv.y);
+        const selOn=!!(MAP_SEL_CV && MAP_SEL_CV.key===lay.key && MAP_SEL_CV.st===cv.st);
+        g.save();
+        g.setLineDash([5,5]); g.lineWidth=1.5;
+        g.strokeStyle=selOn?'rgba(250,204,21,0.65)':'rgba(239,68,68,0.45)';
+        g.beginPath(); g.moveTo(a.x,a.y); g.lineTo(b.x,b.y); g.stroke();
+        g.setLineDash([]);
+        /* 选中的弯心：黄圈 + 放大，一眼能看出「优化」会作用在哪 */
+        if(selOn){
+          g.beginPath(); g.arc(p.x,p.y,12,0,Math.PI*2);
+          g.fillStyle='rgba(250,204,21,0.22)'; g.fill();
+          g.strokeStyle='rgba(250,204,21,0.95)'; g.lineWidth=2; g.stroke();
+        }
+        g.beginPath(); g.arc(p.x,p.y,selOn?8.5:7,0,Math.PI*2);
+        g.fillStyle=selOn?'rgba(250,204,21,0.95)':'rgba(239,68,68,0.92)'; g.fill();
+        g.strokeStyle='#ffffff'; g.lineWidth=2; g.stroke();
+        g.beginPath(); g.arc(p.x,p.y,2.4,0,Math.PI*2);
+        g.fillStyle=selOn?'#7c2d12':'#ffffff'; g.fill();
+        g.restore();
+      }
+    }
+  }
+
   if(withHud) drawMapHud(g,w,h,layout,v);
+  else drawMapScaleBar(g,w,h,v);
 }
 function drawMapHud(g,w,h,layout,v){
   g.textBaseline='top';
@@ -6422,16 +6958,22 @@ function drawMapHud(g,w,h,layout,v){
 
   g.textAlign='left'; g.font='11px sans-serif'; g.fillStyle='#64748b';
   g.fillText('滚轮 / = / - 缩放　按住鼠标拖动　方向键平移　正北朝上　放大后逐股道显示「xx站x道」', 12, h-20);
-  /* 比例尺 */
+  drawMapScaleBar(g,w,h,v);
+}
+
+/* 比例尺（驾驶地图与路网地图编辑页共用） */
+function drawMapScaleBar(g,w,h,v){
   const kmLen=(80/v.zoom);
   const nice=[0.5,1,2,5,10,20,50,100,200,500].find(x=>x>=kmLen)||1000;
   const px=nice*v.zoom;
+  g.save();
   g.strokeStyle='#94a3b8'; g.lineWidth=2;
   g.beginPath();g.moveTo(w-20-px,h-20);g.lineTo(w-20,h-20);g.stroke();
   g.beginPath();g.moveTo(w-20-px,h-24);g.lineTo(w-20-px,h-16);g.stroke();
   g.beginPath();g.moveTo(w-20,h-24);g.lineTo(w-20,h-16);g.stroke();
   g.textAlign='right'; g.fillStyle='#cbd5e1'; g.font='11px sans-serif';
   g.fillText(nice+' km', w-20-px/2, h-38);
+  g.restore();
 }
 
 /* ---------------- 地图准备 / 切换 ---------------- */
@@ -6439,6 +6981,12 @@ function drawMapHud(g,w,h,layout,v){
    用户 2026-11-17：驾驶地图要把经由站连接的所有区间都按实体画出来，
    所以这些支线即使没勾选加入地图，驾驶时也要纳入布局（同名站自动重合）。
    非同名站的几何交叉不算连接，不在此列。 */
+/* 全站统一的「地图定位基准」：任务经由线的第一条。
+   地图页、驾驶地图、岔路摆放都用它，保证三者看到的是同一张图。 */
+function mapAnchorKey(){
+  const t=(typeof TASKS!=='undefined'&&currentTaskKey)?TASKS[currentTaskKey]:null;
+  return (t&&t.via&&t.via[0]&&t.via[0].lineId)||'';
+}
 function taskMapKeys(){
   const task=(typeof currentTaskKey!=='undefined'&&TASKS[currentTaskKey])||
              (typeof selTaskKey!=='undefined'&&TASKS[selTaskKey])||null;
@@ -6464,11 +7012,11 @@ function mapPrepare(refit){
   /* 优先选一张包含当前经由线路的地图 */
   if(MAP_TASK_KEYS.length){
     for(const n of allMapNames()){
-      const l=buildMapLayout(n);
+      const l=buildMapLayout(n, [], mapAnchorKey());
       if(l.lines.some(x=>MAP_TASK_KEYS.includes(x.key))){ MAP_SEL=n; break; }
     }
   }
-  MAP_LAYOUT=buildMapLayout(MAP_SEL,MAP_TASK_KEYS);
+  MAP_LAYOUT=buildMapLayout(MAP_SEL,MAP_TASK_KEYS,mapAnchorKey());
   MAP_LAYOUT_CACHE=MAP_LAYOUT;
   if(refit||!MAP_FITTED){ mapFit(MAP_VIEW,W,H,MAP_LAYOUT.bounds); MAP_FITTED=true; }
   return MAP_LAYOUT;
@@ -6528,9 +7076,70 @@ function bindMapCanvas(cv2,getView,isPlay){
   },{passive:false});
   cv2.addEventListener('mousedown',e=>{
     if(isPlay&&!mapOpen) return;
+    /* 编辑页优先判弯心：命中就开始拖弯道，不进入平移 */
+    if(!isPlay){
+      const hit=mapHitCurve(cv2,e,getView());
+      if(hit){
+        /* 先选中（给「优化选中区间」用），再进入拖动 */
+        MAP_SEL_CV={key:hit.key, st:hit.st}; MAP_SEL_ST=null;
+        MAP_DRAG.on=false;
+        hit.cv2=cv2; hit.view=getView();
+        MAP_CURVE_DRAG=hit;
+        mapPushUndo();
+        renderMapCanvas();
+        mapEditState();
+        e.preventDefault();
+        return;
+      }
+      /* 点车站 = 选中该车站（线路重合用） */
+      const hs=mapHitStation(cv2,e,getView());
+      if(hs){
+        MAP_SEL_ST=hs; MAP_SEL_CV=null;
+        renderMapCanvas();
+        mapEditState();
+        e.preventDefault();
+        return;
+      }
+      /* 点空白：取消选中 */
+      if(MAP_SEL_CV||MAP_SEL_ST){ MAP_SEL_CV=null; MAP_SEL_ST=null; renderMapCanvas(); mapEditState(); }
+    }
     MAP_DRAG.on=true; MAP_DRAG.owner=cv2; MAP_DRAG.x=e.clientX; MAP_DRAG.y=e.clientY;
   });
   window.addEventListener('mousemove',e=>{
+    /* 正在拖弯心：把鼠标投影到本区间的前进轴上 → curveAt ∈ [0,1] */
+    if(MAP_CURVE_DRAG){
+      if(MAP_CURVE_DRAG.cv2!==cv2) return;
+      const d=MAP_CURVE_DRAG;
+      const p=mapCanvasPt(cv2,e);
+      const v=d.view;
+      const wx=v.cx+(p.x-cv2.width/2)/v.zoom;
+      const wy=v.cy+(p.y-cv2.height/2)/v.zoom;
+      /* 通用换算：鼠标沿区间轴的投影增量 ÷ axisLen = 比例的增量。
+         90°/180°/净转向 的 axisLen 是直段长度；45° S 弯是前后直段总长。
+         这样同一个公式能吃下所有弯型。 */
+      const uNow=(wx-d.cv.x0)*d.cv.dx+(wy-d.cv.y0)*d.cv.dy;
+      const at=clamp(d.cv.frac+(uNow-d.cv.u)/Math.max(1e-6,d.cv.axisLen),0,1);
+      const ln=LINES[d.key];
+      const st=ln&&ln.stations&&ln.stations[d.st];
+      if(st){
+        st.curveAt=Math.round(at*1000)/1000;
+        /* 去掉 F/B（位置交给 curveAt）；默认半径不写出 @400，
+           只有自定义半径（R90@280）才保留后缀，编辑器下拉才不会变成「自定义」。 */
+        const rr=Math.round(d.cv.r0||MAP_CURVE_R);
+        st.curveAfter=d.cv.kind+(rr!==MAP_CURVE_R?'@'+rr:'');
+        MAP_EDIT_DIRTY=true;
+        renderMapCanvas();
+        /* 几何重建后重新找同一个弯心，继续拖 */
+        const lay2=MAP_LAYOUT_CACHE;
+        let found=null;
+        for(const L of (lay2?lay2.lines:[])) if(L.key===d.key)
+          for(const c of (L.curves||[])) if(c.st===d.st) found=c;
+        if(found) d.cv=found;
+        mapEditState();
+      }
+      e.preventDefault();
+      return;
+    }
     if(!MAP_DRAG.on||MAP_DRAG.owner!==cv2) return;
     if(isPlay&&!mapOpen){MAP_DRAG.on=false;return;}
     const r=cv2.getBoundingClientRect();
@@ -6541,10 +7150,276 @@ function bindMapCanvas(cv2,getView,isPlay){
     MAP_DRAG.x=e.clientX; MAP_DRAG.y=e.clientY;
     if(!isPlay) renderMapCanvas();
   });
-  window.addEventListener('mouseup',()=>{MAP_DRAG.on=false;});
+  window.addEventListener('mouseup',()=>{ MAP_DRAG.on=false; MAP_CURVE_DRAG=null; });
 }
 
-/* ---------------- 主页「路网地图」页 ---------------- */
+/* ---------------- 弯道编辑（90° 弯心拖动） ---------------- */
+function mapEditState(){
+  const el=document.getElementById('map-edit-state');
+  if(el){
+    let txt=(MAP_EDIT_DIRTY?'● 有未保存的修改':'已保存')+
+      ' · 可撤销 '+MAP_UNDO.length+'/'+MAP_UNDO_MAX+' 步 · '+
+      (MAP_CURVE_EDIT?'弯道编辑已启用：放大后拖动红点':'弯道编辑未启用（勾选后才能拖弯道）');
+    if(MAP_SEL_ST) txt+=' · 已选车站：'+MAP_SEL_ST.name;
+    if(MAP_SEL_CV){
+      const ln=LINES[MAP_SEL_CV.key];
+      const s1=ln&&ln.stations&&ln.stations[MAP_SEL_CV.st];
+      const s2=ln&&ln.stations&&ln.stations[MAP_SEL_CV.st+1];
+      if(s1&&s2) txt+=' · 已选区间：'+s1.name+' → '+s2.name;
+    }
+    el.textContent=txt;
+    el.style.color=MAP_EDIT_DIRTY?'#fbbf24':'#94a3b8';
+  }
+  const un=document.getElementById('map-undo-btn');
+  if(un) un.disabled=!MAP_UNDO.length;
+}
+function mapToast(txt){
+  const el=document.getElementById('map-edit-state');
+  if(el){ el.textContent=txt; el.style.color='#34d399'; }
+  setTimeout(mapEditState,1800);
+}
+/* 撤销快照：只存当前地图里这些线路的站表（含 curveAt），最多 3 份 */
+function mapPushUndo(){
+  const note={};
+  for(const L of ((MAP_LAYOUT_CACHE&&MAP_LAYOUT_CACHE.lines)||[])){
+    const ln=LINES[L.key];
+    if(ln&&Array.isArray(ln.stations)) note[L.key]=JSON.stringify(ln.stations);
+  }
+  if(!Object.keys(note).length) return;
+  MAP_UNDO.push(note);
+  while(MAP_UNDO.length>MAP_UNDO_MAX) MAP_UNDO.shift();
+  mapEditState();
+}
+function mapUndoStep(){
+  const note=MAP_UNDO.pop();
+  if(!note){ mapToast('没有可撤销的修改'); return; }
+  for(const k in note) if(LINES[k]) LINES[k].stations=JSON.parse(note[k]);
+  MAP_EDIT_DIRTY=true;
+  renderMapCanvas();
+  mapEditState();
+  mapToast('已撤销一步（还剩 '+MAP_UNDO.length+' 步）');
+}
+function mapCanvasPt(cv2,e){
+  const r=cv2.getBoundingClientRect();
+  return { x:(e.clientX-r.left)*(cv2.width/Math.max(1e-6,r.width)),
+           y:(e.clientY-r.top)*(cv2.height/Math.max(1e-6,r.height)) };
+}
+/* 车站命中：离站点 12 屏幕像素以内算选中（同名站只算一个） */
+function mapHitStation(cv2,e,v){
+  const lay=MAP_LAYOUT_CACHE;
+  if(!lay) return null;
+  const p=mapCanvasPt(cv2,e);
+  let best=null, bd=13, seen={};
+  for(const L of lay.lines){
+    for(const st of L.stations){
+      if(seen[st.name]) continue;
+      const q=mapW2S(st.x,st.y,cv2.width,cv2.height,v);
+      const d=Math.hypot(q.x-p.x,q.y-p.y);
+      if(d<bd){ bd=d; best={name:st.name,x:st.x,y:st.y}; seen[st.name]=1; }
+    }
+  }
+  return best;
+}
+/* 命中测试：离红点 14 屏幕像素以内算选中 */
+function mapHitCurve(cv2,e,v){
+  const lay=MAP_LAYOUT_CACHE;
+  if(!MAP_CURVE_EDIT) return null;                  // 没启用弯道编辑：连点都不认
+  if(!lay || v.zoom<CURVE_EDIT_ZOOM) return null;   // 没放大不给拖
+  const p=mapCanvasPt(cv2,e);
+  let best=null, bd=14;
+  for(const L of lay.lines){
+    for(const cv of (L.curves||[])){
+      const q=mapW2S(cv.x,cv.y,cv2.width,cv2.height,v);
+      const d=Math.hypot(q.x-p.x,q.y-p.y);
+      if(d<bd){ bd=d; best={key:L.key, st:cv.st, cv:cv, cv2:cv2, view:v}; }
+    }
+  }
+  return best;
+}
+
+/* ================= 一键优化：正交化 + 枢纽股道对齐 =================
+   用户 2026-11-27：
+     ① 所有区间在「车站股道正南正北 / 正东正西」的前提下自动调整弯道；
+     ② 枢纽站（同名站）在各条线里的股道 1/2/3/4 完全重合；
+     ③ 允许区间里程微调；
+     ④ 只有启用「弯道手动编辑」才显示红点、才能拖弯道。
+   实现：把每条线重建为正交折线 —— 站台前后各 180 世界单位保持直线（站台才可能正），
+   区间内最多一个 90° 弯。先按枢纽连通性排序，逐条把车站钉到全局坐标（同名站同一个点、
+   同一根轴），再由摆好的坐标反算 km / 弯型 / 半径 / 弯心，几何与摆位严格一致。
+   世界单位：1 km = 200；a、b = 区间里两段直线的长度（都包含站台前后各 180）。 */
+const MAP_OPT_ARC_K  = 2 - Math.PI/2;   // phys = a + b - R*(2-π/2)
+const MAP_OPT_LEAD   = 180;             // 站台前后直线段（世界单位，不可压缩）
+const MAP_OPT_RMIN   = 120;             // 弯道最小半径
+const MAP_OPT_RMAX   = 400;             // 弯道最大半径（与主线默认一致）
+const MAP_OPT_MINSEG = 480;             // 直线区间最短（世界单位，要盖过 360+100 的夹取）
+
+function mapOptAxisOf(dx,dy){
+  return Math.abs(dx)>=Math.abs(dy) ? (dx>=0?0:2) : (dy>=0?1:3);
+}
+function mapForceStationK(key,i,kA){
+  const ln=LINES[key], st=ln&&ln.stations;
+  if(!st||i<0||i>=st.length) return 0;
+  const geom=buildMapLineGeom(ln);
+  const gs=geom.stations;
+  const kOf=n=>((Math.round(n.h/(Math.PI/2))%4)+4)%4;
+  const E=k=>({x:Math.sin(k*Math.PI/2), y:Math.cos(k*Math.PI/2)});
+  if(kOf(gs[i])===kA) return 0;
+  /* 单段计划：从 a 到 b，起朝向 kS、终朝向 kE，返回里程/弯型/弯心 */
+  const plan=(a,b,kS,kE)=>{
+    const d={x:b.x-a.x, y:b.y-a.y};
+    const e1=E(kS), e2=E(kE);
+    if(kE===kS){
+      const along=d.x*e1.x+d.y*e1.y;
+      const px=d.x-along*e1.x, py=d.y-along*e1.y;
+      if(Math.hypot(px,py)>70||along<=0) return null;
+      return {kmd:Math.max(MAP_OPT_MINSEG,along)/MAP_WORLD_PER_KM, curve:'', at:null, rad:0};
+    }
+    const diff=((kE-kS)%4+4)%4;
+    if(diff!==1&&diff!==3) return null;                 // 只支持 ±90°
+    const a1=d.x*e1.x+d.y*e1.y, b1=d.x*e2.x+d.y*e2.y;
+    const MIN=MAP_OPT_LEAD+MAP_OPT_RMIN;
+    if(a1<MIN-40||b1<MIN-40) return null;               // 太短，拼不出标准弯
+    const A=Math.max(MIN,a1), B=Math.max(MIN,b1);
+    let R=clamp((Math.min(A,B)-MAP_OPT_LEAD)*0.55, MAP_OPT_RMIN, MAP_OPT_RMAX), phys=0;
+    for(let g=0;g<24;g++){
+      phys=A+B-MAP_OPT_ARC_K*R;
+      const avail=phys-360, need=R*Math.PI/2;
+      if(avail>140&&need<avail*0.85) break;
+      R*=0.82; if(R<70){R=70;break;}
+    }
+    phys=A+B-MAP_OPT_ARC_K*R;
+    const lead=A-MAP_OPT_LEAD-R, tail=B-MAP_OPT_LEAD-R;
+    return {kmd:phys/MAP_WORLD_PER_KM, curve:(diff===1?'R90':'L90'),
+            at:clamp(lead/Math.max(1,lead+tail),0.02,0.98),
+            rad:(R<MAP_OPT_RMAX-2)?Math.round(R):0};
+  };
+  const n=gs.length;
+  const pPrev=(i>0)?plan(gs[i-1],gs[i],kOf(gs[i-1]),kA):null;
+  const pNext=(i+1<n)?plan(gs[i],gs[i+1],kA,kOf(gs[i+1])):null;
+  if(i>0 && !pPrev) return 0;            // 中间站：两侧都得能改
+  if(i+1<n && !pNext) return 0;
+  if(!pPrev && !pNext) return 0;
+
+  const oldPrev=(i>0)?((+st[i].km||0)-(+st[i-1].km||0)):0;
+  const oldNext=(i+1<n)?((+st[i+1].km||0)-(+st[i].km||0)):0;
+  let shift=0;
+  if(pPrev){
+    st[i-1].curveAfter=pPrev.curve+(pPrev.rad?'@'+pPrev.rad:'');
+    if(pPrev.curve) st[i-1].curveAt=Math.round(pPrev.at*1000)/1000;
+    else delete st[i-1].curveAt;
+    st[i].km=Math.round(((+st[i-1].km||0)+pPrev.kmd)*1000)/1000;
+    shift+=pPrev.kmd-oldPrev;
+  }
+  if(pNext){
+    st[i].curveAfter=pNext.curve+(pNext.rad?'@'+pNext.rad:'');
+    if(pNext.curve) st[i].curveAt=Math.round(pNext.at*1000)/1000;
+    else delete st[i].curveAt;
+    st[i+1].km=Math.round(((+st[i].km||0)+pNext.kmd)*1000)/1000;
+    shift+=pNext.kmd-oldNext;
+    for(let j=i+2;j<st.length;j++) st[j].km=Math.round(((+st[j].km||0)+shift)*1000)/1000;
+  }
+  MAP_EDIT_DIRTY=true;
+  return (pPrev?1:0)+(pNext?1:0);
+}
+
+function mapAlignStation(name){
+  const nm=String(name||'').trim();
+  if(!nm) return {ok:false,msg:'先在地图上点选一个车站'};
+  let occ=0, changes=0, axis=0, failN=0, lastMsg='';
+  for(let round=0;round<3;round++){
+    const lay=buildMapLayout(MAP_SEL, [], mapAnchorKey());
+    const items=[];
+    for(const L of lay.lines){
+      for(let i=0;i<L.stations.length;i++){
+        if(L.stations[i].name===nm){ items.push({key:L.key, i:i, ax:mapOptAxisOf(L.stations[i].dx,L.stations[i].dy)}); break; }
+      }
+    }
+    if(!items.length) return {ok:false,msg:'这张地图里没有「'+nm+'」站'};
+    occ=items.length;
+    const vote=[0,0,0,0];
+    for(const it of items) vote[it.ax]++;
+    let can=0; for(let a=1;a<4;a++) if(vote[a]>vote[can]) can=a;
+    axis=can;
+    let did=0;
+    for(const it of items){
+      if(it.ax===can) continue;
+      const ln=LINES[it.key];
+      if(!ln) continue;
+      const geom=buildMapLineGeom(ln);
+      const kCur=((Math.round(geom.stations[it.i].h/(Math.PI/2))%4)+4)%4;
+      const kA=((kCur+(can-it.ax))%4+4)%4;
+      const r=mapForceStationK(it.key,it.i,kA);
+      if(r){ did++; changes++; }
+      else failN++;
+    }
+    if(!did) break;
+  }
+  if(!changes && !failN) return {ok:true,occ:occ,axis:axis,done:0,msg:'这条站台已经是统一的朝向'};
+  return {ok:true,occ:occ,axis:axis,done:changes,fail:failN,
+          msg:changes?('已把 '+changes+' 条线路在「'+nm+'」的站台摆成同一朝向')
+                     :('这条线在「'+nm+'」是首站/末站（朝向由起点方向决定）或相邻区间太短，'
+                       +'单个车站改不了；可以改这条线路的起点方向，或手动调该站两侧区间的弯道')};
+}
+
+function mapOptimizeInterval(key,i){
+  const ln=LINES[key];
+  if(!ln||!Array.isArray(ln.stations)) return null;
+  const st=ln.stations;
+  if(!(i>=0&&i+1<st.length)) return null;
+  const geom=buildMapLineGeom(ln);
+  const A=geom.stations[i], B=geom.stations[i+1];
+  if(!A||!B) return null;
+  const dx=B.x-A.x, dz=B.y-A.y;
+  const h=A.h;
+  const e1={x:Math.sin(h), y:Math.cos(h)};
+  const nR={x:Math.cos(h), y:-Math.sin(h)};        // R90 转弯时的横向正方向
+  const aRaw=dx*e1.x+dz*e1.y;
+  const bRaw=dx*nR.x+dz*nR.y;
+  const oldKmd=(+st[i+1].km||0)-(+st[i].km||0);
+
+  /* 原弯道的左右：有就沿用（换向会让整条线掉头 90°），没有就按横向分量判断 */
+  const cur=String(st[i].curveAfter||'');
+  let isR;
+  if(/^R/.test(cur)) isR=true;
+  else if(/^L/.test(cur)) isR=false;
+  else isR=(bRaw>0);
+
+  let kmd, curve='', at=null, rad=0;
+  if(Math.abs(bRaw)<60 && aRaw>0){
+    kmd=Math.max(MAP_OPT_MINSEG,aRaw)/MAP_WORLD_PER_KM;
+    curve='';
+  }else{
+    let a=Math.max(MAP_OPT_LEAD+MAP_OPT_RMIN, aRaw);
+    let b=Math.max(MAP_OPT_LEAD+MAP_OPT_RMIN, Math.abs(bRaw));
+    let R=clamp((Math.min(a,b)-MAP_OPT_LEAD)*0.55, MAP_OPT_RMIN, MAP_OPT_RMAX);
+    let phys=0;
+    for(let g=0;g<24;g++){
+      phys=a+b-MAP_OPT_ARC_K*R;
+      const avail=phys-360, need=R*Math.PI/2;
+      if(avail>140 && need<avail*0.85) break;
+      R*=0.82;
+      if(R<70){ R=70; break; }
+    }
+    phys=a+b-MAP_OPT_ARC_K*R;
+    kmd=phys/MAP_WORLD_PER_KM;
+    const lead=a-MAP_OPT_LEAD-R, tail=b-MAP_OPT_LEAD-R;
+    at=clamp(lead/Math.max(1,lead+tail),0.02,0.98);
+    curve=(isR?'R90':'L90');
+    rad=(R<MAP_OPT_RMAX-2)?Math.round(R):0;
+  }
+  if(!isFinite(kmd)||kmd<=0.2) return null;
+
+  const delta=kmd-oldKmd;
+  st[i].curveAfter=curve+(rad?'@'+rad:'');
+  if(curve) st[i].curveAt=Math.round(at*1000)/1000;
+  else delete st[i].curveAt;
+  st[i+1].km=Math.round(((+st[i].km||0)+kmd)*1000)/1000;
+  for(let j=i+2;j<st.length;j++)
+    st[j].km=Math.round(((+st[j].km||0)+delta)*1000)/1000;
+  MAP_EDIT_DIRTY=true;
+  return {key:key, i:i, curve:st[i].curveAfter||'直道', kmd:kmd, delta:delta};
+}
+
 function renderMapPage(){
   const sel=document.getElementById('map-sel');
   if(!sel) return;
@@ -6578,15 +7453,51 @@ function renderMapPage(){
       saveLines(); renderMapCanvas();
     });
   });
+  /* 保存：只有点这个按钮才写 localStorage */
+  const sv=document.getElementById('map-save-btn');
+  if(sv) sv.onclick=()=>{
+    saveLines();
+    MAP_EDIT_DIRTY=false;
+    mapEditState();
+    mapToast('弯道位置已保存到本地');
+  };
+  const un=document.getElementById('map-undo-btn');
+  if(un) un.onclick=()=>mapUndoStep();
+  /* 线路重合（先点车站选中） */
+  const ob=document.getElementById('map-opt-btn');
+  if(ob) ob.onclick=()=>{
+    if(!MAP_SEL_ST){ mapToast('先在地图上点选一个车站，再点「线路重合」'); return; }
+    mapPushUndo();
+    const r=mapAlignStation(MAP_SEL_ST.name);
+    if(!r||!r.ok){ mapToast((r&&r.msg)||'这个车站没法处理'); return; }
+    renderMapCanvas();
+    MAP_SEL_ST={name:MAP_SEL_ST.name, x:MAP_SEL_ST.x, y:MAP_SEL_ST.y};
+    mapEditState();
+    mapToast(r.msg+(r.fail?('（'+r.fail+' 条区间太短没动）'):'')+' · 点「保存弯道」写入本地');
+  };
+  /* 弯道手动编辑开关 */
+  const ce=document.getElementById('map-curve-edit');
+  if(ce){
+    ce.checked=!!MAP_CURVE_EDIT;
+    ce.onchange=()=>{
+      MAP_CURVE_EDIT=!!ce.checked;
+      try{ localStorage.setItem('jjsim_curve_edit',MAP_CURVE_EDIT?'1':'0'); }catch(e){}
+      renderMapCanvas();
+      mapEditState();
+      mapToast(MAP_CURVE_EDIT?'弯道编辑已启用：放大到 12px/km 后拖动红点':'弯道编辑已关闭：红点隐藏、弯道不可拖动');
+    };
+  }
+  mapEditState();
   renderMapCanvas();
 }
 let MAP_HOME_FITTED=false;
 function renderMapCanvas(refit){
   const cv2=document.getElementById('map-cv'); if(!cv2)return;
-  const lay=buildMapLayout(MAP_SEL);
+  const lay=buildMapLayout(MAP_SEL, [], mapAnchorKey());
   MAP_LAYOUT_CACHE=lay;
   if(refit||!MAP_HOME_FITTED){ mapFit(MAP_VIEW_HOME,cv2.width,cv2.height,lay.bounds); MAP_HOME_FITTED=true; }
-  drawMapScene(cv2.getContext('2d'),cv2.width,cv2.height,lay,MAP_VIEW_HOME,null,false);
+  /* 第 8 个参数 edit=true：主页地图页画弯心红点并可拖动；驾驶中的地图不传 → 没有红点 */
+  drawMapScene(cv2.getContext('2d'),cv2.width,cv2.height,lay,MAP_VIEW_HOME,null,false,true);
 }
 
 /* ---------------- 线路编辑器：地图字段读写 ---------------- */
@@ -6623,52 +7534,317 @@ function readMapFields(line){
 const G_BR=0.7175;   // 钢轨中心距（与主线 drawRails 的 G 一致）
 let BRANCH_CACHE=null;
 
+/* ---------------- 按地图坐标放置"无关线路" ----------------
+   用户 2026-11-26：地图就是原则——运行图里必须画出【目之所及的地图范围内】的所有线路与车站，
+   不只是与经由线同名的那些。
+   做法：拿主线（经由第一条线）在地图布局里的两个同名站，与它在 STATION_DEFS 里的位置求
+   一个相似变换（旋转 + 等比缩放 + 平移），把整张地图的坐标搬到 3D 世界。
+   这样地图上看到的相对位置、弯道形状，在驾驶场景里就是同一个样子。 */
+function mapFrameOf(lay,mainKey){
+  const L=lay&&lay.lines&&lay.lines.find(l=>l.key===mainKey);
+  if(!L) return null;
+  let a=null,b=null;
+  for(const st of L.stations){
+    const d=STATION_DEFS.find(x=>String(x.name||'').trim()===st.name);
+    if(!d) continue;
+    const w=centerLine(d.center);
+    if(!w) continue;
+    if(!a) a={px:st.x,py:st.y,wx:w.x,wz:w.z};
+    else if(Math.abs(st.x-a.px)+Math.abs(st.y-a.py)>0.05){
+      b={px:st.x,py:st.y,wx:w.x,wz:w.z}; break;
+    }
+  }
+  if(!a||!b) return null;
+  const ox=b.px-a.px, oy=b.py-a.py, tx=b.wx-a.wx, tz=b.wz-a.wz;
+  /* 注意：地图做了 X 镜像再旋转，所以「地图 → 3D」是【反相似变换】（含一次反射），
+     必须用共轭复数：world = a.w + M * conj(p - a.p)。
+     用普通相似变换会把这个镜像丢掉 —— 表现为同名站的 x 对得上、z 正好反号。 */
+  const ux=ox, uy=-oy;
+  const d2=ux*ux+uy*uy;
+  if(d2<1e-9) return null;
+  const mr=(tx*ux+tz*uy)/d2, mi=(tz*ux-tx*uy)/d2;
+  return (x,y)=>{
+    const dx=x-a.px, dy=-(y-a.py);
+    return {x:a.wx+dx*mr-dy*mi, z:a.wz+dx*mi+dy*mr};
+  };
+}
+
+/* 把地图布局里的一条线整体搬到 3D：path 重新按世界长度累计 cum，
+   车站 centre 用同一比例换算（相似变换下累计里程是等比缩放）。 */
+function makeFreeBranch(L,frame,key,c0,c1){
+  if(!L||!L.path||L.path.length<2) return null;
+  const P0=L.path, kmEnd=P0[P0.length-1].cum;
+  const lo=(c0===undefined)?0:Math.max(0,c0);
+  const hi=(c1===undefined)?kmEnd:Math.min(kmEnd,c1);
+  if(hi-lo<1e-3) return null;
+  /* 边界插值：切片端点正好落在两个采样点之间时补一个点 */
+  const atKm=t=>{
+    if(t<=P0[0].cum) return {x:P0[0].x,y:P0[0].y,cum:P0[0].cum};
+    for(let i=0;i<P0.length-1;i++){
+      if(t>=P0[i].cum&&t<=P0[i+1].cum){
+        const u=(t-P0[i].cum)/Math.max(1e-9,P0[i+1].cum-P0[i].cum);
+        return {x:P0[i].x+(P0[i+1].x-P0[i].x)*u,
+                y:P0[i].y+(P0[i+1].y-P0[i].y)*u, cum:t};
+      }
+    }
+    const last=P0[P0.length-1];
+    return {x:last.x,y:last.y,cum:last.cum};
+  };
+  const srcPts=[atKm(lo)];
+  for(let i=0;i<P0.length;i++) if(P0[i].cum>lo&&P0[i].cum<hi) srcPts.push(P0[i]);
+  if(hi<P0[P0.length-1].cum-1e-9) srcPts.push(atKm(hi));
+  const path=[];
+  let cum=0;
+  for(let i=0;i<srcPts.length;i++){
+    const q=frame(srcPts[i].x,srcPts[i].y);
+    if(i>0) cum+=Math.hypot(q.x-path[i-1].x,q.z-path[i-1].z);
+    path.push({x:q.x,z:q.z,cum:cum});
+  }
+  for(let i=0;i<path.length;i++){
+    const a=path[Math.max(0,i-1)], b=path[Math.min(path.length-1,i+1)];
+    path[i].h=Math.atan2(b.x-a.x,b.z-a.z);
+  }
+
+  /* ---- 「看着重合就强行并到一起」（用户 2026-11-27）----
+     枢纽附近岔路与主线只差一点点时，3D 里会是两套并排的股道（看着差 1/4 个轨道）。
+     这里把岔路路径的横向偏移直接归零：离主线中心线 < SNAP_FULL 完全压到主线上，
+     SNAP_FULL~SNAP_FAR 之间线性过渡（避免折角），再远就不动。
+     主线中心线用 centerLine(s) 采样，那是实际画出来的那股道的中线。 */
+  /* ---- 并线吸附（2026-11-27 用户认可的版本，原样恢复）------------------
+     岔路点离主线中心线 < SNAP_FULL 就直接压到中心线上；SNAP_FULL~SNAP_FAR
+     线性过渡；更远完全不动。压在中心线上的点 m=1 → mergedRanges，
+     绘制时整段扣掉（那几段就是主线本身，避免两套道砟/接触网叠着错位）。
+     顺便记录 ms（最近主线里程，开窗用）与 md（最近距离，接触网去重用）。 */
+  const mergedRanges=[];
+  {
+    const ref=[];
+    if(typeof currentStations!=='undefined'&&currentStations&&currentStations.length>=2){
+      /* 上行任务的站表里程是【倒序】的（c0=末站, c1=首站），
+         原来 `for(let c=c0;c<=c1;c+=6)` 在倒序时一次都不执行 →
+         ref 为空 → 吸附与 ms 全部失效 → 【整条岔路都看不见】。
+         现在按区间两端排序后再采样。 */
+      let c0=currentStations[0].center, c1=currentStations[currentStations.length-1].center;
+      if(c0>c1){ const t=c0; c0=c1; c1=t; }
+      for(let c=c0;c<=c1;c+=6){
+        const w=centerLine(c);
+        if(w) ref.push({x:w.x,z:w.z,s:c});
+      }
+      const wl=centerLine(c1);
+      if(wl) ref.push({x:wl.x,z:wl.z,s:c1});
+    }
+    if(ref.length>=2){
+      const SNAP_FULL=9, SNAP_FAR=20, GRID=40;
+      const cells=new Map();
+      for(const p of ref){
+        const k=Math.floor(p.x/GRID)+','+Math.floor(p.z/GRID);
+        let a=cells.get(k); if(!a){ a=[]; cells.set(k,a); }
+        a.push(p);
+      }
+      const nearest=(x,z)=>{
+        const gx=Math.floor(x/GRID), gz=Math.floor(z/GRID);
+        let bx=0,bz=0,bd=1e18,bs=null;
+        for(let dx=-1;dx<=1;dx++) for(let dz=-1;dz<=1;dz++){
+          const a=cells.get((gx+dx)+','+(gz+dz));
+          if(!a) continue;
+          for(const p of a){
+            const dd=(p.x-x)*(p.x-x)+(p.z-z)*(p.z-z);
+            if(dd<bd){ bd=dd; bx=p.x; bz=p.z; bs=p.s; }
+          }
+        }
+        if(bd>1e18) return null;
+        return {x:bx,z:bz,d:Math.sqrt(bd),s:bs};
+      };
+      for(let i2=0;i2<path.length;i2++){
+        const p=path[i2], n=nearest(p.x,p.z);
+        p.ms=n?n.s:null;
+        p.md=n?n.d:null;
+        p.m=0;
+        if(!n) continue;
+        if(n.d<=SNAP_FULL){ p.x=n.x; p.z=n.z; p.m=1; }
+        else if(n.d<SNAP_FAR){
+          const t=(SNAP_FAR-n.d)/(SNAP_FAR-SNAP_FULL);
+          p.x+=(n.x-p.x)*t;
+          p.z+=(n.z-p.z)*t;
+        }
+      }
+      /* 吸附后重算里程与切向（站点里程参数要落在新路径上） */
+      let cm=0;
+      for(let i2=0;i2<path.length;i2++){
+        if(i2>0) cm+=Math.hypot(path[i2].x-path[i2-1].x, path[i2].z-path[i2-1].z);
+        path[i2].cum=cm;
+      }
+      cum=cm;
+      for(let i2=0;i2<path.length;i2++){
+        const a=path[Math.max(0,i2-1)], b=path[Math.min(path.length-1,i2+1)];
+        path[i2].h=Math.atan2(b.x-a.x,b.z-a.z);
+      }
+      /* 用户 2026-11-28：不要再「离主线近就砍掉」。
+         这里只做位置吸附（保证接触网重合），不再收集 mergedRanges ——
+         岔路的道砟/轨枕/钢轨一律照画，离主线再近也画。 */
+    }
+  }
+
+  const sc=cum/Math.max(1e-6,(hi-lo));
+  const hAt=c=>{
+    if(c<=path[0].cum) return path[0].h;
+    if(c>=path[path.length-1].cum) return path[path.length-1].h;
+    for(let i=0;i<path.length-1;i++) if(c>=path[i].cum&&c<=path[i+1].cum) return path[i].h;
+    return path[path.length-1].h;
+  };
+  const stations=(L.stations||[]).filter(st=>st.cum>=lo-1e-6&&st.cum<=hi+1e-6).map(st=>{
+    const q=frame(st.x,st.y);
+    const c=(st.cum-lo)*sc;
+    return {name:st.name, center:c, cls:st.cls, big:st.cls==='te',
+            _single:!!L.single, _side:st.side||-1, x:q.x, z:q.z, _h:hAt(c)};
+  });
+  if(!stations.length) return null;
+  /* 站点里程参数必须落在【变换后的路径】上：绘制用的是 branchPoint(br, st.center)，
+     只改坐标不改参数，站台会被画到岔路别的里程去（错位的直接原因）。 */
+  for(const st2 of stations){
+    let bd=1e18, bi=0;
+    for(let i2=0;i2<path.length;i2++){
+      const dx=path[i2].x-st2.x, dz=path[i2].z-st2.z, dd=dx*dx+dz*dz;
+      if(dd<bd){ bd=dd; bi=i2; }
+    }
+    const a=path[Math.max(0,bi-1)], b=path[Math.min(path.length-1,bi+1)];
+    const vx=b.x-a.x, vz=b.z-a.z, L2=vx*vx+vz*vz;
+    let t=0.5;
+    if(L2>1e-9){
+      t=((st2.x-a.x)*vx+(st2.z-a.z)*vz)/L2;
+      t=Math.max(0,Math.min(1,t));
+    }
+    st2.center=a.cum+(b.cum-a.cum)*t;
+  }
+  for(let i2=1;i2<stations.length;i2++)
+    if(stations[i2].center<stations[i2-1].center+1) stations[i2].center=stations[i2-1].center+1;
+  for(const st2 of stations) st2._h=hAt(st2.center);
+
+
+  /* 绘制窗口锚：找主线上离这条线最近的车站，窗口跟着列车走 */
+  let anchorS=(STATION_DEFS[0]&&STATION_DEFS[0].center)||0, anchorCum=stations[0].center;
+  let best=1e18;
+  const mid=path[Math.floor(path.length/2)];
+  for(const d of STATION_DEFS){
+    const a=centerLine(d.center);
+    if(!a) continue;
+    const dd=(a.x-mid.x)*(a.x-mid.x)+(a.z-mid.z)*(a.z-mid.z);
+    if(dd<best){ best=dd; anchorS=d.center; }
+  }
+  let bd2=1e18;
+  for(const p of path){
+    const dd=(p.x-mid.x)*(p.x-mid.x)+(p.z-mid.z)*(p.z-mid.z);
+    if(dd<bd2){ bd2=dd; anchorCum=p.cum; }
+  }
+
+  /* 布景（与岔路同规则，但覆盖整条线） */
+  const scenery=[];
+  let ss=0;
+  const sEnd=cum;
+  while(ss<sEnd){
+    let inSt=false;
+    for(const s2 of stations) if(Math.abs(ss-s2.center)<200){inSt=true;break;}
+    if(inSt){ss+=30;continue;}
+    const side=Math.random()<0.5?-1:1;
+    if(Math.random()<0.82)
+      scenery.push({s:ss,side:side,offset:9+Math.random()*40,size:6+Math.random()*9});
+    else
+      scenery.push({s:ss,side:side,offset:22+Math.random()*45,
+                    w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6,house:true});
+    ss+=9+Math.random()*16;
+  }
+  return {name:L.name||'', key:key||'', single:!!L.single, path:path, stations:stations,
+          trackEnd:cum, scenery:scenery, pins:0, free:true,
+          mergedRanges:mergedRanges,
+          anchorS:anchorS, anchorCum:anchorCum};
+}
+
+/* ---- 地图坐标 → 3D 世界：全局变形（不是「每条线各拟合一次」）----
+   地图里每条线都被仿射拟合过，所以「地图 → 3D」不是一个相似变换；只在主线的两个站上
+   拟合一个相似变换，远处的枢纽就会歪。这里在相似变换的基础上加一层「锚点残差纠正」：
+   先把所有与实体同名（STATION_DEFS）的车站作为锚点，算出它们的残差，用反距离加权
+   (1/d^4) 平滑铺开。于是：
+     · 每个实体站台处，变形结果就是该站台的精确位置；
+     · 同一个地图坐标 → 同一个世界坐标（与哪条线无关），所以两条岔路在枢纽处
+       一定落在同一点，不管它们各自的形状/朝向差多少。
+   这正是「车站坐标必须两条线完全一样」的要求。 */
+let MAP_WARP_CACHE=null, MAP_WARP_KEY='';
+function mapWarpOf(lay, mainKey){
+  const S=mapFrameOf(lay, mainKey);
+  if(!S) return null;
+  const anchors=[], seen={};
+  for(const L of (lay.lines||[])){
+    for(const st of L.stations){
+      if(seen[st.name]) continue;
+      const d=STATION_DEFS.find(x=>String(x.name||'').trim()===st.name);
+      if(!d) continue;
+      const w=centerLine(d.center);
+      if(!w) continue;
+      seen[st.name]=1;
+      const q=S(st.x,st.y);
+      anchors.push({x:st.x, y:st.y, rx:w.x-q.x, rz:w.z-q.z});
+    }
+  }
+  if(!anchors.length) return S;
+  return (x,y)=>{
+    const q=S(x,y);
+    let sw=0, dx=0, dz=0;
+    for(const a of anchors){
+      const d2=(x-a.x)*(x-a.x)+(y-a.y)*(y-a.y);
+      if(d2<4e-4) return {x:q.x+a.rx, z:q.z+a.rz};   // 0.02km 内直接吸附
+      const w=1/(d2*d2);
+      sw+=w; dx+=a.rx*w; dz+=a.rz*w;
+    }
+    return {x:q.x+dx/sw, z:q.z+dz/sw};
+  };
+}
+
 function buildBranches(){
+  /* 用户 2026-11-26：地图就是唯一标准 —— 不再做“枢纽站焊接 / 锚站 / 上一站汇入”
+     那套判断，直接把当前地图布局里的每条线路按【地图坐标】摆进 3D。
+     主线（经由第一条线）自身仍由里程 s 驱动，地图与它之间用一个相似变换对齐。 */
   const task=TASKS[currentTaskKey];
-  const sig=(currentTaskKey||'')+'|'+((task&&task.via&&JSON.stringify(task.via))||'');
+  const sig=(currentTaskKey||'')+'|'+MAP_SEL+'|'+((task&&task.via&&JSON.stringify(task.via))||'');
   if(BRANCH_CACHE&&BRANCH_CACHE.sig===sig) return BRANCH_CACHE.list;
   const list=[];
   const via=(task&&task.via)||[];
   const mainKey=via.length?via[0].lineId:'';
-  /* 焊接点表：先灌主线各站的世界坐标 + 朝向。每放置一条岔路就把它的站
-     登记进去，后面的岔路就能同时焊到主线【和先前岔路】上——这才是
-     "多进一 / 联络线汇入"：一条联络线两端的同名站都必须落在既有路网上。 */
-  const pins={};
-  for(const st of STATION_DEFS){
-    const a=centerLine(st.center);
-    if(a) pins[String(st.name||'').trim()]={x:a.x,z:a.z,h:a.heading};
-  }
-  const keys=taskMapKeys().filter(k=>k!==mainKey&&LINES[k]&&
-      Array.isArray(LINES[k].stations)&&LINES[k].stations.length>=2);
-  const geoms={};
-  for(const k of keys){ try{ geoms[k]=buildMapLineGeom(LINES[k]); }catch(e){ geoms[k]=null; } }
-  const left=keys.slice();
-  while(left.length){
-    /* 每轮挑"已知焊接点最多"的那条先放，保证联络线两端都有落点。 */
-    let bi=-1,bn=0;
-    for(let x=0;x<left.length;x++){
-      const g=geoms[left[x]]; if(!g||!g.stations) continue;
-      const seen={}; let n=0;
-      for(const st of g.stations){
-        const nm=String(st.name||'').trim();
-        if(!nm||seen[nm]) continue; seen[nm]=1;
-        if(pins[nm]) n++;
-      }
-      if(n>bn){ bn=n; bi=x; }
-    }
-    if(bi<0) break;                     // 剩下的与已放置路网毫无交集
-    const k=left.splice(bi,1)[0];
-    try{
-      const br=makeBranch(LINES[k],k,geoms[k],pins);
-      if(br){
-        list.push(br);
-        for(const st of br.stations){
-          if(st.x===undefined) continue;
-          pins[String(st.name||'').trim()]={x:st.x,z:st.z,h:st._h};
+  try{
+    const lay=buildMapLayout(MAP_SEL, [], mainKey);
+    const frame=mapWarpOf(lay,mainKey);
+    if(frame){
+      /* 每条线只画一次：经由线（含主线）被复合线路占用 [from,to] 区间，
+         只补画两侧剩下的部分；其余线路整条画。 */
+      const viaMap={};
+      for(const v of via) if(v&&v.lineId) viaMap[v.lineId]=v;
+      const cut=(br,names)=>{
+        if(!br) return null;
+        br.stations=(br.stations||[]).filter(x=>!names.has(x.name));
+        return br.stations.length?br:null;
+      };
+      for(const L of (lay.lines||[])){
+        const v=viaMap[L.key];
+        if(!v){
+          const br=makeFreeBranch(L,frame,L.key);
+          if(br) list.push(br);
+          continue;
         }
+        const sts=L.stations||[];
+        const fi=sts.findIndex(x=>String(x.name||'').trim()===String(v.from||'').trim());
+        const ti=sts.findIndex(x=>String(x.name||'').trim()===String(v.to||'').trim());
+        if(fi<0||ti<0){                        // 站名对不上就整条画（宁多勿少）
+          const br=makeFreeBranch(L,frame,L.key);
+          if(br) list.push(br);
+          continue;
+        }
+        const cA=sts[Math.min(fi,ti)].cum, cB=sts[Math.max(fi,ti)].cum;
+        const skip=new Set([String(v.from||'').trim(),String(v.to||'').trim()]);
+        const loBr=cut(makeFreeBranch(L,frame,L.key+'#lo',0,cA),skip);
+        const hiBr=cut(makeFreeBranch(L,frame,L.key+'#hi',cB,sts[sts.length-1].cum),skip);
+        if(loBr) list.push(loBr);
+        if(hiBr) list.push(hiBr);
       }
-    }catch(e){}
-  }
+    }
+  }catch(e){}
   BRANCH_CACHE={sig:sig,list:list};
   return list;
 }
@@ -6680,114 +7856,23 @@ function buildBranches(){
      这样两端都严格重合，联络线才会真的"汇入"另一条线，而不是擦身而过；
    - 焊接点 ==1 → 切线对齐 + 平移（岔路从枢纽站自然岔出）；
    - 一个都没有 → 不放置。 */
-function makeBranch(ln,lineKey,g,pins){
-  if(!g||!g.path||g.path.length<2||!g.stations||!g.stations.length) return null;
-  const single=!!lineIsSingle(ln);
-  const pl=[]; const seen={};
-  for(const st of g.stations){
-    const nm=String(st.name||'').trim();
-    if(!nm||seen[nm]) continue;
-    const P=pins[nm];
-    if(P&&P.h!==undefined){ seen[nm]=1; pl.push({s:st,P:P}); }
-  }
-  if(!pl.length) return null;
-  pl.sort((a,b)=>a.s.cum-b.s.cum);
-  let mapXY, anchorCum;
-  if(pl.length>=2){
-    const segs=[];
-    for(let n=0;n<pl.length-1;n++){
-      const A=pl[n],B=pl[n+1];
-      const ox=B.s.x-A.s.x, oy=B.s.y-A.s.y;
-      const tx=B.P.x-A.P.x, tz=B.P.z-A.P.z;
-      const d2=ox*ox+oy*oy;
-      if(d2<1e-3) continue;            // 同位置焊点，跳过（避免除零）
-      segs.push({c0:A.s.cum,c1:B.s.cum,ox:A.s.x,oy:A.s.y,tx:A.P.x,tz:A.P.z,
-                 mr:(tx*ox+tz*oy)/d2, mi:(tz*ox-tx*oy)/d2});
-    }
-    if(!segs.length) return null;
-    mapXY=(x,y,cum)=>{
-      let sg=segs[0];
-      if(cum>=segs[0].c0&&cum<=segs[segs.length-1].c1){
-        for(const q of segs) if(cum>=q.c0&&cum<=q.c1){sg=q;break;}
-      }else if(cum>segs[segs.length-1].c1) sg=segs[segs.length-1];
-      const dx=x-sg.ox, dy=y-sg.oy;
-      return {x:sg.tx+(dx*sg.mr-dy*sg.mi), z:sg.tz+(dx*sg.mi+dy*sg.mr)};
-    };
-    anchorCum=pl[0].s.cum;
-  }else{
-    const A=pl[0];
-    const th=A.P.h-(A.s.h||0);
-    const ct=Math.cos(th), sn=Math.sin(th);
-    mapXY=(x,y)=>({x:A.P.x+(x-A.s.x)*ct+(y-A.s.y)*sn,
-                   z:A.P.z-(x-A.s.x)*sn+(y-A.s.y)*ct});
-    anchorCum=A.s.cum;
-  }
-  const path=g.path.map(p=>{const q=mapXY(p.x,p.y,p.cum);return{x:q.x,z:q.z,cum:p.cum};});
-  for(let n=0;n<path.length;n++){
-    const a=path[Math.max(0,n-1)], b=path[Math.min(path.length-1,n+1)];
-    path[n].h=Math.atan2(b.x-a.x,b.z-a.z);
-  }
-  const cumH=cum=>{
-    if(cum<=path[0].cum) return path[0].h;
-    if(cum>=path[path.length-1].cum) return path[path.length-1].h;
-    for(let n=0;n<path.length-1;n++)
-      if(cum>=path[n].cum&&cum<=path[n+1].cum) return path[n].h;
-    return path[path.length-1].h;
-  };
-  const stations=g.stations.map(st=>{
-    const q=mapXY(st.x,st.y,st.cum);
-    return {name:st.name, center:st.cum, cls:st.cls, big:st.cls==='te',
-            _single:single, _side:st.side||-1, x:q.x, z:q.z, _h:cumH(st.cum)};
-  });
-  /* 岔路布景：两侧树/小房（与主线 buildScenery 同类），覆盖绘制窗口 */
-  const scenery=[];
-  let ss=Math.max(0,anchorCum-1600);
-  const sEnd=Math.min(anchorCum+5200, path[path.length-1].cum);
-  while(ss<sEnd){
-    let inSt=false;
-    for(const s2 of stations) if(Math.abs(ss-s2.center)<200){inSt=true;break;}
-    if(inSt){ss+=30;continue;}
-    const side=Math.random()<0.5?-1:1;
-    if(Math.random()<0.82){
-      scenery.push({s:ss,side:side,offset:9+Math.random()*40,size:6+Math.random()*9});
-    }else{
-      scenery.push({s:ss,side:side,offset:22+Math.random()*45,
-                    w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6,house:true});
-    }
-    ss+=9+Math.random()*16;
-  }
-  /* 绘制窗口锚：优先取"直接落在主线上"的焊接点 */
-  let anchorS=null;
-  for(const p2 of pl){
-    const nm=String(p2.s.name||'').trim();
-    const d=STATION_DEFS.find(x=>x.name===nm);
-    if(d){ anchorS=d.center; anchorCum=p2.s.cum; break; }
-  }
-  if(anchorS===null){
-    let best=1e18;
-    for(const p2 of pl) for(const d of STATION_DEFS){
-      const a=centerLine(d.center); if(!a) continue;
-      const dd=(a.x-p2.P.x)*(a.x-p2.P.x)+(a.z-p2.P.z)*(a.z-p2.P.z);
-      if(dd<best){best=dd;anchorS=d.center;anchorCum=p2.s.cum;}
-    }
-  }
-  if(anchorS===null) anchorS=STATION_DEFS.length?STATION_DEFS[0].center:0;
-  return {name:ln.name||'', key:lineKey||'', single:single, path:path, stations:stations,
-          trackEnd:path[path.length-1].cum, scenery:scenery, pins:pl.length,
-          anchorS:anchorS, anchorCum:anchorCum};
-}
 
 /* 岔路里程 s → 世界坐标（path 插值；返回 {x,z,h}） */
 let _bpIdx=0;
 function branchPoint(br,s){
-  const P=br.path;
+  const P=br.path, N=P.length;
   s=Math.max(P[0].cum, Math.min(br.trackEnd, s));
-  if(_bpIdx<0||_bpIdx>=P.length-1)_bpIdx=0;
-  while(_bpIdx>0&&P[_bpIdx].cum>s)_bpIdx--;
-  while(_bpIdx<P.length-2&&P[_bpIdx+1].cum<s)_bpIdx++;
-  const a=P[_bpIdx], b=P[Math.min(P.length-1,_bpIdx+1)];
-  const t=(b.cum>a.cum)?clamp((s-a.cum)/(b.cum-a.cum),0,1):0;
-  return {x:a.x+(b.x-a.x)*t, z:a.z+(b.z-a.z)*t, h:a.h};
+  /* 用户 2026-11-28（帧率）：原来用全局 _bpIdx 做「增量前进」，
+     但 16 条岔路共用同一个下标，每次调用都从别人的位置开始逐点走几千步 ——
+     这是 45ms/帧的主因（光岔路就占 19ms）。改成二分查找：O(log n)，且无状态。 */
+  let lo=0, hi=N-1;
+  while(hi-lo>1){
+    const mid=(lo+hi)>>1;
+    if(P[mid].cum<=s) lo=mid; else hi=mid;
+  }
+  const a=P[lo], b=P[hi];
+  const t=(b&&b.cum>a.cum)?clamp((s-a.cum)/(b.cum-a.cum),0,1):0;
+  return {x:a.x+((b?b.x:a.x)-a.x)*t, z:a.z+((b?b.z:a.z)-a.z)*t, h:a.h};
 }
 
 /* 岔路版 fillPolyTrack：pts=[{offset,y,s}]（s=岔路里程），同一透视投影。
@@ -6804,17 +7889,56 @@ function fillPolyBranch(br,pts,fill,skipBoost){
   avg/=pts.length;
   const c=clipCam(w,Z_NEAR);
   if(c.length<3) return;
-  ctx.beginPath();
+  const xs=[],ys=[];
+  let dz=0, ay=0, minx=1e9, maxx=-1e9, miny=1e9, maxy=-1e9;
   for(let i=0;i<c.length;i++){
-    const sx=W*0.5+FOCAL*c[i].x/c[i].z;
-    const sy=HORIZON+FOCAL*(CAM_Y-c[i].y)/c[i].z;
-    if(i===0)ctx.moveTo(sx,sy); else ctx.lineTo(sx,sy);
+    const px=W*0.5+FOCAL*c[i].x/c[i].z;
+    const py=HORIZON+FOCAL*(CAM_Y-c[i].y)/c[i].z;
+    xs.push(px); ys.push(py);
+    if(px<minx)minx=px; if(px>maxx)maxx=px;
+    if(py<miny)miny=py; if(py>maxy)maxy=py;
+    dz+=c[i].z; ay+=c[i].y;
   }
-  ctx.closePath();
+  /* 整块在画面外就别进队列了（长窗口的远处轨道大量如此） */
+  if(maxx<-16||minx>W+16||maxy<-16||miny>H+16) return;
+  if(dz/c.length > 1500) return;   /* 与开窗半径一致：京哈这类离主线 1.5km 的线路，1300 就被整块剔掉了，只剩路基露在草地上 */
+  /* 最小边长（屏幕像素）：<1.2 说明这一片薄到 canvas 填不出来，改用描边 */
+  let minEdge=1e9;
+  for(let ei=0;ei<xs.length;ei++){
+    const ej=(ei+1)%xs.length;
+    const ed=Math.hypot(xs[ei]-xs[ej], ys[ei]-ys[ej]);
+    if(ed<minEdge) minEdge=ed;
+  }   // 6km 以外只剩一两个像素，整个丢掉
   let boost=0;
   if(!skipBoost) boost=hlBoostAt(br.anchorS+(avg-br.anchorCum));
-  ctx.fillStyle=boost>0?hlBrighten(fill,boost):fill;
-  ctx.fill();
+  const style=boost>0?hlBrighten(fill,boost):fill;
+  /* 屏幕空间裁剪（同 fillPolyTrack）：避免 Canvas 填充横跨全屏的巨大路径 */
+  let dxs=xs, dys=ys;
+  if(minEdge>=1.2){
+    const sp=[];
+    for(let i=0;i<xs.length;i++) sp.push({x:xs[i],y:ys[i]});
+    const cp=clipToViewport(sp);
+    if(cp.length<3) return;
+    dxs=cp.map(p=>p.x); dys=cp.map(p=>p.y);
+  }
+  depthPush(dz/c.length, ay/c.length, ()=>{
+    ctx.beginPath();
+    for(let i=0;i<dxs.length;i++){ if(i===0)ctx.moveTo(dxs[i],dys[i]); else ctx.lineTo(dxs[i],dys[i]); }
+    ctx.closePath();
+    /* 用户 2026-11-28：钢轨只有 0.07 世界单位宽，远处投影不到 1 像素时
+       ctx.fill() 会退化成「什么都不画」—— 岔路只剩一条灰色道砟带。
+       这里对屏幕宽度不足 1.2 像素的细条改用 1.2px 描边，远处轨道就不会断。 */
+    /* 判「最薄的一条边」而不是水平宽度：横向延伸的钢轨（屏幕上是水平长条）
+       水平宽度很大、竖直厚度却是 0，用 maxx-minx 判不出来。 */
+    if(minEdge<1.2){
+      ctx.strokeStyle=style; ctx.lineWidth=1.2;
+      ctx.lineJoin='round';
+      ctx.stroke();
+    }else{
+      ctx.fillStyle=style;
+      ctx.fill();
+    }
+  });
 }
 
 /* 岔路车站配线：与主线 stationLegs 同模板（岔路是独立线路，
@@ -6968,12 +8092,14 @@ function drawBranchPole(br,offset,s,dir){
   const pB=projectBranch(br,offset,0,s), pT=projectBranch(br,offset,8.5,s);
   const pA=projectBranch(br,offset-dir*2.2,8.0,s);
   if(!pB||!pT||!pA) return;
-  ctx.strokeStyle='#5a6670';
-  const wPx=Math.max(1.5,0.18*FOCAL/pB.z);
-  ctx.lineWidth=wPx;
-  ctx.beginPath();ctx.moveTo(pB.x,pB.y);ctx.lineTo(pT.x,pT.y);ctx.stroke();
-  ctx.lineWidth=Math.max(1,wPx*0.7);
-  ctx.beginPath();ctx.moveTo(pT.x,pT.y);ctx.lineTo(pA.x,pA.y);ctx.stroke();
+  depthPush(pB.z, 4, ()=>{
+    ctx.strokeStyle='#5a6670';
+    const wPx=Math.max(1.5,0.18*FOCAL/pB.z);
+    ctx.lineWidth=wPx;
+    ctx.beginPath();ctx.moveTo(pB.x,pB.y);ctx.lineTo(pT.x,pT.y);ctx.stroke();
+    ctx.lineWidth=Math.max(1,wPx*0.7);
+    ctx.beginPath();ctx.moveTo(pT.x,pT.y);ctx.lineTo(pA.x,pA.y);ctx.stroke();
+  });
 }
 
 /* 岔路站内横跨门架（与主线 drawGantry 同形） */
@@ -6986,38 +8112,49 @@ function drawBranchGantry(br,s,hw,yB,yT){
   ctx.lineWidth=wPx;
   const gq=branchPoint(br,s);
   const gcx=Math.cos(gq.h), gsz=-Math.sin(gq.h);
-  if(!roccHit(gq.x-gcx*hw,gq.z-gsz*hw,null)){
-    ctx.beginPath();ctx.moveTo(pLB.x,pLB.y);ctx.lineTo(pLT.x,pLT.y);ctx.stroke();
-  }
-  if(!roccHit(gq.x+gcx*hw,gq.z+gsz*hw,null)){
-    ctx.beginPath();ctx.moveTo(pRB.x,pRB.y);ctx.lineTo(pRT.x,pRT.y);ctx.stroke();
-  }
-  ctx.lineWidth=Math.max(1,wPx*0.7);
-  ctx.beginPath();ctx.moveTo(pLT.x,pLT.y);ctx.lineTo(pRT.x,pRT.y);ctx.stroke();
+  const hideL=roccHit(gq.x-gcx*hw,gq.z-gsz*hw,null);
+  const hideR=roccHit(gq.x+gcx*hw,gq.z+gsz*hw,null);
+  depthPush(pLB.z, 4, ()=>{
+    ctx.strokeStyle='#5a6670';
+    const wPx=Math.max(1.5,0.18*FOCAL/pLB.z);
+    ctx.lineWidth=wPx;
+    if(!hideL){ ctx.beginPath();ctx.moveTo(pLB.x,pLB.y);ctx.lineTo(pLT.x,pLT.y);ctx.stroke(); }
+    if(!hideR){ ctx.beginPath();ctx.moveTo(pRB.x,pRB.y);ctx.lineTo(pRT.x,pRT.y);ctx.stroke(); }
+    ctx.lineWidth=Math.max(1,wPx*0.7);
+    ctx.beginPath();ctx.moveTo(pLT.x,pLT.y);ctx.lineTo(pRT.x,pRT.y);ctx.stroke();
+  });
 }
 
 /* 岔路接触线（WIRE_Y 高度，逐段折线，与主线 drawWireFunc 同宽同色） */
 function drawBranchWire(br,offsetFn,sA,sB){
   if(sB<=sA) return;
   const segs=Math.max(4,Math.ceil((sB-sA)/12));
+  const pts=[];
   let prev=null;
   for(let i=0;i<=segs;i++){
     const s=sA+(sB-sA)*i/segs;
     const off=(typeof offsetFn==='function')?offsetFn(s):offsetFn;
     const p=projectBranch(br,off,WIRE_Y,s);
     if(!p){prev=null;continue;}
-    if(prev){
-      ctx.strokeStyle='rgba(120,130,140,0.85)'; ctx.lineWidth=1.5;
-      ctx.beginPath();ctx.moveTo(prev.x,prev.y);ctx.lineTo(p.x,p.y);ctx.stroke();
-    }
+    if(prev) pts.push([prev,p]);
     prev=p;
   }
+  if(!pts.length) return;
+  let zs=0;
+  for(const pr of pts) zs+=(pr[0].z+pr[1].z)/2;
+  depthPush(zs/pts.length, WIRE_Y, ()=>{
+    ctx.strokeStyle='rgba(120,130,140,0.85)'; ctx.lineWidth=1.5;
+    for(const pr of pts){
+      ctx.beginPath();ctx.moveTo(pr[0].x,pr[0].y);ctx.lineTo(pr[1].x,pr[1].y);ctx.stroke();
+    }
+  });
 }
 
 /* 岔路侧线接触线（贴合 sideOffsetForStation 的进出） */
 function drawBranchSideWire(br,baseX,sign,st,sA,sB){
   if(sB<=sA) return;
   const segs=Math.max(4,Math.ceil((sB-sA)/6));
+  const pts=[];
   let prev=null;
   for(let i=0;i<=segs;i++){
     const s=sA+(sB-sA)*i/segs;
@@ -7025,16 +8162,36 @@ function drawBranchSideWire(br,baseX,sign,st,sA,sB){
     if(off<0.05){prev=null;continue;}
     const p=projectBranch(br,baseX+sign*off,WIRE_Y,s);
     if(!p){prev=null;continue;}
-    if(prev){
-      ctx.strokeStyle='rgba(120,130,140,0.85)'; ctx.lineWidth=1.5;
-      ctx.beginPath();ctx.moveTo(prev.x,prev.y);ctx.lineTo(p.x,p.y);ctx.stroke();
-    }
+    if(prev) pts.push([prev,p]);
     prev=p;
   }
+  if(!pts.length) return;
+  let zs=0;
+  for(const pr of pts) zs+=(pr[0].z+pr[1].z)/2;
+  depthPush(zs/pts.length, WIRE_Y, ()=>{
+    ctx.strokeStyle='rgba(120,130,140,0.85)'; ctx.lineWidth=1.5;
+    for(const pr of pts){
+      ctx.beginPath();ctx.moveTo(pr[0].x,pr[0].y);ctx.lineTo(pr[1].x,pr[1].y);ctx.stroke();
+    }
+  });
 }
 
 /* 岔路接触网总成：与主线 drawCatenaryRange + drawStationGantryRange +
    drawSideWiresRange 相同的三段结构（站外电杆+接触线、站内门架、侧线接触线） */
+/* 该里程处这条岔路是不是已经压在主线中心线上（<6）——是的话不用再画电杆，
+   否则会和主线的电杆错开半个间距，汇入处看着两套接触网。 */
+function brOnMainline(br,s){
+  const P=br.path;
+  for(let i=0;i<P.length-1;i++){
+    if(s>=P[i].cum&&s<=P[i+1].cum){
+      const a=P[i].md, b=P[i+1].md;
+      const da=(a===null||a===undefined)?1e9:a;
+      const db=(b===null||b===undefined)?1e9:b;
+      return Math.min(da,db)<6;
+    }
+  }
+  return false;
+}
 function drawBranchCatenary(br,sA,sB){
   const ln=LINES[br.key];
   if(!ln||!lineIsElec(ln)) return;         // 非电气化线路不画接触网
@@ -7046,6 +8203,7 @@ function drawBranchCatenary(br,sA,sB){
       let inSt=false;
       for(const st of br.stations) if(Math.abs(s-st.center)<190){inSt=true;break;}
       if(inSt) continue;
+      if(brOnMainline(br,s)) continue;      // 与主线共用接触网，不重复立杆
       drawBranchPole(br,base+sgn*2.0,s,sgn);
     }
     drawBranchWire(br,()=>base,sA,sB);
@@ -7059,91 +8217,171 @@ function drawBranchCatenary(br,sA,sB){
       gHW=Math.max(gHW,Math.abs(outer)+0.5);
     }
     const gs=st.center+SW_IN_START, ge=st.center+SW_OUT_END;
-    for(let s=Math.ceil(gs/25)*25;s<=ge;s+=25) drawBranchGantry(br,s,gHW,0,8.5);
+    for(let s=Math.ceil(gs/25)*25;s<=ge;s+=25){
+      if(brOnMainline(br,s)) continue;
+      drawBranchGantry(br,s,gHW,0,8.5);
+    }
     for(const leg of branchLegs(br,st))
       drawBranchSideWire(br,leg.baseX,leg.sign,st,gs,ge);
   }
 }
 
 /* 岔路布景：按到相机的距离由远及近绘制（正确的遮挡顺序） */
+/* ===== 岔路信号机（与主线同一规格）=====
+   主线有出站/进站/通过三种信号机，岔路原本一个都没有 —— 看着就"不像正经铁路"。
+   绘制逻辑直接复用主线的 drawSignalStart/Home/Pass（它们只吃屏幕坐标 pB/pT），
+   差别只在投影：主线 projectTrack / 岔路 projectBranch。
+   位置规则与主线一致：按【该站自身运行股道的外侧】摆放（离轨 5.0 单位）。 */
+function branchSignalPositions(br){
+  const out=[];
+  for(const st of br.stations){
+    const nm=String(st.name||'').trim();
+    /* 同名站（枢纽）由主线画信号机，岔路不重复画 */
+    let dup=false;
+    for(const s2 of (currentStations||[]))
+      if(String(s2.name||'').trim()===nm){dup=true;break;}
+    if(dup) continue;
+    const legs=branchLegs(br,st);
+    for(const leg of legs){
+      const base=leg.baseX;
+      const off=base+Math.sign(base)*5.0;
+      /* 进站信号机：站界外（station 前 60 单位）；出站：站界内 20 单位 */
+      out.push({pos:st.center+SW_IN_END-60, off:off, kind:'home'});
+      out.push({pos:st.center+SW_OUT_END+20, off:off, kind:'start'});
+    }
+  }
+  return out;
+}
+
+function drawBranchSignals(br,sA,sB){
+  const sigs=branchSignalPositions(br);
+  for(const sig of sigs){
+    if(sig.pos<sA-120||sig.pos>sB+120) continue;
+    const pB=projectBranch(br,sig.off,0,sig.pos);
+    const pT=projectBranch(br,sig.off,5.5,sig.pos);
+    if(!pB||!pT) continue;
+    /* 显示状态：岔路不接入主线的联锁，按"有车占用则红灯、否则绿灯"简化，
+       视觉上与主线一致（灯罩/光晕/文字全部复用主线绘制）。 */
+    const occupied=Math.abs(sig.pos-trainPos)<60 && Math.abs(trainPos-br.anchorS+br.anchorCum)<40;
+    const state=occupied?'red':'green';
+    if(sig.kind==='start')      drawSignalStart(sig,pB,pT,state);
+    else if(sig.kind==='home')  drawSignalHome(sig,pB,pT,state);
+    else                        drawSignalPass(sig,pB,pT,state);
+  }
+}
+
 function drawBranchScenery(br,sA,sB){
-  const vis=[];
   for(const o of br.scenery){
     if(o.s<sA-80||o.s>sB+80) continue;
     const q=branchPoint(br,o.s);
     const cx=Math.cos(q.h), sz=-Math.sin(q.h);
     const wx=q.x+cx*(o.side*o.offset), wz=q.z+sz*(o.side*o.offset);
-    const dx=wx-camWorldX, dz=wz-camWorldZ;
-    vis.push({o:o,d2:dx*dx+dz*dz});
-  }
-  vis.sort((a,b)=>b.d2-a.d2);
-  for(const it of vis){
-    const o=it.o;
-    if(o.house){
-      const oC=o.side*o.offset;
-      drawBranchAABB(br,o.s,o.d,oC-o.w/2,oC+o.w/2,0,o.h);
-    }else{
-      const off=o.side*o.offset;
-      const pB=projectBranch(br,off,0,o.s), pT=projectBranch(br,off,o.size,o.s);
-      if(!pB||!pT) continue;
-      const hPix=pB.y-pT.y; if(hPix<3) continue;
-      ctx.fillStyle='#5d4037';
-      const tw=Math.max(1.5,hPix*0.09);
-      ctx.fillRect(pB.x-tw/2,pT.y,tw,hPix);
-      const cw=hPix*0.85, ch=hPix*0.95;
-      ctx.fillStyle='#2e7d32';
-      ctx.beginPath();
-      ctx.moveTo(pB.x,pT.y-ch*0.15);
-      ctx.lineTo(pB.x-cw/2,pT.y+ch*0.45);
-      ctx.lineTo(pB.x+cw/2,pT.y+ch*0.45);
-      ctx.closePath();ctx.fill();
-    }
+    if(sceneryOnRail(wx,wz,o)) continue;          // 不得立在铁路上
+    const cam=worldToCam(wx,0,wz);
+    if(cam.z<Z_NEAR) continue;
+    depthPush(cam.z, 0, ()=>{
+      if(o.house){
+        const oC=o.side*o.offset;
+        drawBranchAABB(br,o.s,o.d,oC-o.w/2,oC+o.w/2,0,o.h);
+      }else{
+        const off=o.side*o.offset;
+        const pB=projectBranch(br,off,0,o.s), pT=projectBranch(br,off,o.size,o.s);
+        if(!pB||!pT) return;
+        const hPix=pB.y-pT.y; if(hPix<3) return;
+        ctx.fillStyle='#5d4037';
+        const tw=Math.max(1.5,hPix*0.09);
+        ctx.fillRect(pB.x-tw/2,pT.y,tw,hPix);
+        const cw=hPix*0.85, ch=hPix*0.95;
+        ctx.fillStyle='#2e7d32';
+        ctx.beginPath();
+        ctx.moveTo(pB.x,pT.y-ch*0.15);
+        ctx.lineTo(pB.x-cw/2,pT.y+ch*0.45);
+        ctx.lineTo(pB.x+cw/2,pT.y+ch*0.45);
+        ctx.closePath();ctx.fill();
+      }
+    });
   }
 }
 
 /* 岔路版简单房子（正面+屋顶，颜色同主线小屋） */
-function drawBranchAABB(br,sC,depth,oL,oR,yB,yT){
+/* 岔路版立体盒子：与主线 drawAABB 同规格（4 个面 + 窗格 + 可配颜色），
+   这样岔路的房子/柱子/雨棚立柱和主线看起来完全一样精细。 */
+function drawBranchAABB(br,sC,depth,oL,oR,yB,yT,cf,cb,cs,winColor){
+  const cF=cf||'#d4c2a4', cB=cb||'#9a8a70', cS=cs||'#b8a888';
   const sL=sC-depth/2, sR=sC+depth/2;
-  fillPolyBranch(br,[{offset:oL,y:yB,s:sL},{offset:oR,y:yB,s:sL},
-                     {offset:oR,y:yT,s:sL},{offset:oL,y:yT,s:sL}],'#d4c2a4',true);
-  fillPolyBranch(br,[{offset:oL,y:yT,s:sL},{offset:oR,y:yT,s:sL},
-                     {offset:oR,y:yT,s:sR},{offset:oL,y:yT,s:sR}],'#b8a888',true);
+  const faces=[
+    {pts:[{offset:oL,y:yB,s:sL},{offset:oR,y:yB,s:sL},{offset:oR,y:yT,s:sL},{offset:oL,y:yT,s:sL}],kind:'z',atS:sL,color:cF},
+    {pts:[{offset:oL,y:yB,s:sR},{offset:oR,y:yB,s:sR},{offset:oR,y:yT,s:sR},{offset:oL,y:yT,s:sR}],kind:'z',atS:sR,color:cB},
+    {pts:[{offset:oL,y:yB,s:sL},{offset:oL,y:yB,s:sR},{offset:oL,y:yT,s:sR},{offset:oL,y:yT,s:sL}],kind:'x',atO:oL,color:cS},
+    {pts:[{offset:oR,y:yB,s:sL},{offset:oR,y:yB,s:sR},{offset:oR,y:yT,s:sR},{offset:oR,y:yT,s:sL}],kind:'x',atO:oR,color:cS}
+  ];
+  for(const f of faces){
+    fillPolyBranch(br,f.pts,f.color);
+    if(winColor) drawBranchWindows(br,f,sC,depth,oL,oR,yB,yT,winColor);
+  }
 }
-
-/* phase='ground'：布景/道砟/轨枕/钢轨/站台 —— 画在主线 drawRails 之前，
-   保证【任务经由线（主线）的铁轨永远压在最上层】；
-   phase='top'：接触网 —— 最后画，但杆底压到铁轨的杆子直接隐藏。 */
-/* 遍历当前可见的岔路：统一算绘制窗口，回调 (br,sA,sB,bs)。
-   窗口 = 岔路上与主线列车「平行」的位置 ± 视程，远离锚站整条不画。 */
-function eachBranch(cb){
-  if(appState!=='PLAYING'&&appState!=='PAUSED') return;
-  if(!currentLine||!currentStations||!currentStations.length) return;
-  for(const br of buildBranches()){
-    if(Math.abs(trainPos-br.anchorS)>3200) continue;
-    const bs=br.anchorCum+(trainPos-br.anchorS);
-    const sA=Math.max(0,bs-250), sB=Math.min(br.trackEnd,bs+1100);
-    if(sB<=sA+50) continue;
-    cb(br,sA,sB,bs);
+/* 岔路版窗格（与主线 drawWindows 同布局） */
+function drawBranchWindows(br,f,sC,depth,oL,oR,yB,yT,color){
+  const yBot=yB+1.5, yTop=yT-1.5;
+  const usable=yTop-yBot;
+  if(usable<3) return;
+  const rows=Math.max(2,Math.min(8,Math.floor(usable/4)));
+  const rH=usable/rows;
+  if(f.kind==='z'){
+    const wW=oR-oL;
+    const cols=Math.max(2,Math.min(5,Math.floor(wW/2.8)));
+    const cW=wW/cols;
+    for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+      const oW=oL+cW*(c+0.5);
+      const yW=yBot+rH*(r+0.5);
+      fillPolyBranch(br,[
+        {offset:oW-cW*0.28,y:yW-rH*0.26,s:f.atS},
+        {offset:oW+cW*0.28,y:yW-rH*0.26,s:f.atS},
+        {offset:oW+cW*0.28,y:yW+rH*0.26,s:f.atS},
+        {offset:oW-cW*0.28,y:yW+rH*0.26,s:f.atS}
+      ],color);
+    }
+  }else{
+    const cols=Math.max(2,Math.min(4,Math.floor(depth/3.2)));
+    const cW=depth/cols;
+    for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+      const sW=sC-depth/2+cW*(c+0.5);
+      const yW=yBot+rH*(r+0.5);
+      fillPolyBranch(br,[
+        {offset:f.atO,y:yW-rH*0.26,s:sW-cW*0.28},
+        {offset:f.atO,y:yW-rH*0.26,s:sW+cW*0.28},
+        {offset:f.atO,y:yW+rH*0.26,s:sW+cW*0.28},
+        {offset:f.atO,y:yW+rH*0.26,s:sW-cW*0.28}
+      ],color);
+    }
   }
 }
 
 /* 尺寸与主线 drawBallast/drawSleepers/drawRails 完全一致 */
 const BG=0.7175, BRW=0.07, BRH=0.16, BBW=1.8;
 
-/* ---- 道砟（正线 + 站内侧线），对应主线 drawBallast ---- */
 function drawBranchBallast(br,sA,sB){
-  const bases=br.single?[LX]:[LX,RX];
-  for(const base of bases){
-    for(let i=0;i<140;i++){
-      const a=sA+(sB-sA)*i/140, b=sA+(sB-sA)*(i+1)/140;
+  if(br.single){
+    for(let i=0;i<60;i++){
+      const a=sA+(sB-sA)*i/60, b=sA+(sB-sA)*(i+1)/60;
       fillPolyBranch(br,[
-        {offset:base-BBW,y:0.005,s:a},{offset:base+BBW,y:0.005,s:a},
-        {offset:base+BBW,y:0.005,s:b},{offset:base-BBW,y:0.005,s:b}
+        {offset:LX-BBW,y:0.005,s:a},{offset:LX+BBW,y:0.005,s:a},
+        {offset:LX+BBW,y:0.005,s:b},{offset:LX-BBW,y:0.005,s:b}
+      ],'#4d5055');
+    }
+  }else{
+    /* 复线：与主线一致，两条正线共用一块道砟床 */
+    for(let i=0;i<60;i++){
+      const a=sA+(sB-sA)*i/60, b=sA+(sB-sA)*(i+1)/60;
+      fillPolyBranch(br,[
+        {offset:LX-BBW,y:0.005,s:a},{offset:RX+BBW,y:0.005,s:a},
+        {offset:RX+BBW,y:0.005,s:b},{offset:LX-BBW,y:0.005,s:b}
       ],'#4d5055');
     }
   }
   for(const st of br.stations){
     if(st.center<sA-260||st.center>sB+260) continue;
+    if(brHubTaken('ballast',st)) continue;
     const sC=st.center+SW_IN_START, sD=st.center+SW_OUT_END;
     for(const leg of branchLegs(br,st)){
       const oF=s=>leg.baseX+leg.sign*sideOffsetForStation(s,st);
@@ -7159,22 +8397,46 @@ function drawBranchBallast(br,sA,sB){
 }
 
 /* ---- 轨枕（正线 + 站内侧线整木），对应主线 drawSleepers ---- */
-function drawBranchSleepers(br,sA,sB){
+function drawBranchSleepers(br,sA,sB,bs){
   const bases=br.single?[LX]:[LX,RX];
-  for(let s=Math.ceil(sA/1.2)*1.2;s<sB;s+=1.2){
+  /* 轨枕只在"列车平行位置"附近画：1.2 单位一根，铺满 3000 单位窗口会上万个多边形，
+     远处本来就看不清。道砟/钢轨仍然按整窗口画，所以远处照样是一条完整的线。 */
+  /* 只在「离摄像机近」的岔路上铺枕木：枕木是最密集的实体（每 1.6 一根），
+     全画会把帧率拖死，而且 650 之外根本看不清。 */
+  /* 用户 2026-11-28：岔路要和主线一样精细 —— 不能因为「离摄像机远」就不画枕木。
+     改成【按距离降低密度】（与主线 drawSleepers 同一做法：0.7/1.6/3.2），
+     既保证远处仍有枕木（不再缺一截），又不会把帧率拖死。 */
+  let lo=sA, hi=sB;
+  if(bs!==undefined){
+    /* bs = 列车在【这条岔路】上的对应里程。京哈这类长线路的锚站在山海关，
+       列车在北京时 bs 早跑到几百公里外，枕木窗口整块落空 —— 表现就是「京哈没有枕木」。
+       bs 不在本窗口内时，改用窗口中心。 */
+    const c=(bs>=sA-100&&bs<=sB+100)?bs:(sA+sB)/2;
+    lo=Math.max(sA, c-260);
+    hi=Math.min(sB, c+760);
+  }
+  let s=Math.ceil(lo/1.6)*1.6;
+  while(s<hi){
+    /* 按到摄像机的距离决定疏密（与主线同一规格） */
+    const qc=branchPoint(br, Math.max(0, Math.min(br.trackEnd, s)));
+    const dCam=qc?Math.hypot(qc.x-camWorldX, qc.z-camWorldZ):0;
+    const sp=dCam<160?0.7:(dCam<380?1.6:3.2);
+    const sNext=s+sp;
     for(const base of bases){
       fillPolyBranch(br,[
         {offset:base-1.2,y:0.08,s:s},{offset:base+1.2,y:0.08,s:s},
         {offset:base+1.2,y:0.08,s:s+0.24},{offset:base-1.2,y:0.08,s:s+0.24}
       ],'#3a3228');
     }
+    s=sNext;
   }
   for(const st of br.stations){
     if(st.center<sA-260||st.center>sB+260) continue;
+    if(brHubTaken('sleeper',st)) continue;
     const sC=st.center+SW_IN_START, sD=st.center+SW_OUT_END;
     for(const leg of branchLegs(br,st)){
       const oF=s=>leg.baseX+leg.sign*sideOffsetForStation(s,st);
-      for(let s=Math.ceil(sC/1.2)*1.2;s<sD;s+=1.2){
+      for(let s=Math.ceil(sC/1.6)*1.6;s<sD;s+=1.6){
         const o=oF(s);
         const lo=Math.min(leg.baseX,o)-1.2, hi=Math.max(leg.baseX,o)+1.2;
         fillPolyBranch(br,[
@@ -7190,22 +8452,26 @@ function drawBranchSleepers(br,sA,sB){
 function drawBranchRails(br,sA,sB){
   const bases=br.single?[LX]:[LX,RX];
   for(const base of bases){
-    for(let i=0;i<100;i++){
-      const a=sA+(sB-sA)*i/100, b=sA+(sB-sA)*(i+1)/100;
+    /* 分段必须和 drawBranchBallast 完全一致（140）：
+       深度键按「段中心 z 的档位」排序，段长不同 → 同一位置的钢轨和道砟
+       会落进不同档位，钢轨反而先画、被自己的道砟盖住 —— 远处只剩灰色带。 */
+    for(let i=0;i<60;i++){
+      const a=sA+(sB-sA)*i/60, b=sA+(sB-sA)*(i+1)/60;
       for(const w of [-BG,BG]){
         fillPolyBranch(br,[
           {offset:base+w,y:BRH,s:a},{offset:base+w+BRW,y:BRH,s:a},
           {offset:base+w+BRW,y:BRH,s:b},{offset:base+w,y:BRH,s:b}
         ],'#98a4b0');
         fillPolyBranch(br,[
-          {offset:base+w,y:BRH+0.006,s:a},{offset:base+w+BRW*0.55,y:BRH+0.006,s:a},
-          {offset:base+w+BRW*0.55,y:BRH+0.006,s:b},{offset:base+w,y:BRH+0.006,s:b}
-        ],'#cfd8e3');
+          {offset:base+w,y:BRH+0.006,s:a},{offset:base+w+BRW*0.72,y:BRH+0.006,s:a},
+          {offset:base+w+BRW*0.72,y:BRH+0.006,s:b},{offset:base+w,y:BRH+0.006,s:b}
+        ],'#d8e2ec');
       }
     }
   }
   for(const st of br.stations){
     if(st.center<sA-260||st.center>sB+260) continue;
+    if(brHubTaken('rails',st)) continue;
     const sC=st.center+SW_IN_START, sD=st.center+SW_OUT_END;
     for(const leg of branchLegs(br,st)){
       const oF=s=>leg.baseX+leg.sign*sideOffsetForStation(s,st);
@@ -7223,27 +8489,150 @@ function drawBranchRails(br,sA,sB){
 }
 
 /* ---- 站台（顶面/内立面/坡面/端面/黄色安全线），对应主线 drawOnePlatform ---- */
+/* 岔路大站高架站体：与主线 drawBigStation 同构（跨股道屋面 + 柱廊 + 两端立面 + 高架主楼），
+   只是改用 branch 的投影（fillPolyBranch 吃 offset/y/s）。 */
+/* 岔路站牌：与主线 drawHangingBoard 同一形状，但走岔路投影（projectBranch），
+   按真实摄像机距离 depthPush 进深度队列（dRef=站中心距离兜底）。 */
+function drawBranchBoard(br,oc,sSign,name,Hh){
+  if(typeof qBranchBoard==='function') qBranchBoard(br,oc,sSign,name,Hh);
+}
+
+function drawBranchBigStation(br,st,bs){
+  /* 岔路特等站：与主线 drawBigStation 同一套结构（前1/4雨棚 | 中间一半包住站台的隧道 | 后1/4雨棚）。
+     同名站若主线已画（currentStations 里有），整段跳过，避免叠两遍。 */
+  const nm=String(st.name||'').trim();
+  for(const s2 of (currentStations||[]))
+    if(String(s2.name||'').trim()===nm) return;
+
+  const PW=platW(st);
+  const H=(typeof CANOPY_RB==='number')?CANOPY_RB:6.2;
+  const legs=branchLegs(br,st);
+  const sA=st.center+SW_IN_END, sB=st.center+PLAT_END;
+  const L=sB-sA, q1=sA+L*0.25, q3=sA+L*0.75;
+  const inside=(a,b)=>bs>a+3&&bs<b-3;
+
+  let edge=0;
+  for(const leg of legs)
+    edge=Math.max(edge, Math.abs(leg.baseX)+SIDE_OFF+BG+0.3+PW+PLAT_SLOPE_W);
+  if(edge<=0) edge=6;
+  const HW=edge+4.5, CW=edge+4.5;   // 与主线一致：墙明显在站台外侧
+
+  /* 与主线同构：沿里程切段入队（整块四边形只能用平均距离排序，会把
+     远处看成一块大白板，也会算错站牌/站台的遮挡关系）。 */
+  const SEGL=18;
+  const canopy=(a,b)=>{
+    const n=Math.max(1,Math.ceil((b-a)/SEGL));
+    for(let i=0;i<n;i++){
+      const sa=a+(b-a)*i/n, sb=a+(b-a)*(i+1)/n;
+      fillPolyBranch(br,[{offset:-CW,y:H,s:sa},{offset:CW,y:H,s:sa},
+                         {offset:CW,y:H,s:sb},{offset:-CW,y:H,s:sb}],'#c9cfd6');
+      for(const sg of [-1,1]){
+        const o=sg*CW;
+        fillPolyBranch(br,[{offset:o,y:H-0.7,s:sa},{offset:o,y:H,s:sa},
+                           {offset:o,y:H,s:sb},{offset:o,y:H-0.7,s:sb}],'#a9b3bd');
+      }
+      if(inside(sa,sb))
+        fillPolyBranch(br,[{offset:-CW+0.2,y:H-0.06,s:sa},{offset:CW-0.2,y:H-0.06,s:sa},
+                           {offset:CW-0.2,y:H-0.06,s:sb},{offset:-CW+0.2,y:H-0.06,s:sb}],'#dfe3e8');
+    }
+  };
+  canopy(sA,q1); canopy(q3,sB);
+
+  const hall=(a,b)=>{
+    const n=Math.max(1,Math.ceil((b-a)/SEGL));
+    for(let i=0;i<n;i++){
+      const sa=a+(b-a)*i/n, sb=a+(b-a)*(i+1)/n;
+      for(const sg of [-1,1]){
+        const o=sg*HW, oi=o-sg*0.25;
+        fillPolyBranch(br,[{offset:o,y:0,s:sa},{offset:o,y:0,s:sb},
+                           {offset:o,y:H,s:sb},{offset:o,y:H,s:sa}],'#39424a');
+        fillPolyBranch(br,[{offset:oi,y:0,s:sa},{offset:oi,y:0,s:sb},
+                           {offset:oi,y:H,s:sb},{offset:oi,y:H,s:sa}],'#4b535c');
+        fillPolyBranch(br,[{offset:oi,y:0,s:sa},{offset:oi,y:0.8,s:sa},
+                           {offset:oi,y:0.8,s:sb},{offset:oi,y:0,s:sb}],'#323a41');
+        for(let s=sa+3;s<sb-4;s+=16)
+          fillPolyBranch(br,[{offset:oi,y:3.0,s:s},{offset:oi,y:3.0,s:s+10},
+                             {offset:oi,y:H-1.0,s:s+10},{offset:oi,y:H-1.0,s:s}],'#4d5966');
+      }
+      fillPolyBranch(br,[{offset:-CW-0.8,y:H,s:sa},{offset:CW+0.8,y:H,s:sa},
+                         {offset:CW+0.8,y:H,s:sb},{offset:-CW-0.8,y:H,s:sb}],'#39424a');
+      for(const sg of [-1,1]){
+        const o=sg*(CW+0.8);
+        fillPolyBranch(br,[{offset:o,y:H-1.0,s:sa},{offset:o,y:H,s:sa},
+                           {offset:o,y:H,s:sb},{offset:o,y:H-1.0,s:sb}],'#2f373e');
+      }
+      if(inside(sa,sb)){
+        fillPolyBranch(br,[{offset:-HW,y:H-0.06,s:sa},{offset:HW,y:H-0.06,s:sa},
+                           {offset:HW,y:H-0.06,s:sb},{offset:-HW,y:H-0.06,s:sb}],'#3d454d');
+        for(let s=sa+2;s<sb-2;s+=12)
+          fillPolyBranch(br,[{offset:-HW+0.6,y:H-0.3,s:s},{offset:HW-0.6,y:H-0.3,s:s},
+                             {offset:HW-0.6,y:H-0.3,s:s+1.6},{offset:-HW+0.6,y:H-0.3,s:s+1.6}],'#4f5861');
+      }
+    }
+    for(const sE of [a,b]){
+      fillPolyBranch(br,[{offset:-HW,y:H-1.0,s:sE},{offset:HW,y:H-1.0,s:sE},
+                         {offset:HW,y:H,s:sE},{offset:-HW,y:H,s:sE}],'#333b42');
+      for(const sg of [-1,1]){
+        const o=sg*(HW-0.9);
+        fillPolyBranch(br,[{offset:o-0.9,y:0,s:sE},{offset:o+0.9,y:0,s:sE},
+                           {offset:o+0.9,y:H,s:sE},{offset:o-0.9,y:H,s:sE}],'#465059');
+      }
+    }
+  };
+  hall(q1,q3);
+
+  /* 站牌：左右两侧对称各挂一组（头/中/尾），与主线 drawBigStation 同一规格 */
+  if(!brHubTaken('board',st)){
+    for(const leg of legs){
+      const oMidAt=s3=>{
+        const oIn=leg.baseX+leg.sign*(sideOffsetForStation(s3,st)+BG+0.3);
+        return oIn+leg.sign*PW/2;
+      };
+      drawBranchBoard(br,oMidAt(sA+18),sA+18,st.name,H-1.2);
+      drawBranchBoard(br,oMidAt(sB-18),sB-18,st.name,H-1.2);
+      if(Math.abs(bs-st.center)>8)
+        drawBranchBoard(br,oMidAt(st.center),st.center,st.name,H-1.2);
+    }
+  }
+}
+
 function drawBranchPlatforms(br,sA,sB,bs){
   for(const st of br.stations){
     if(st.center<sA-260||st.center>sB+260) continue;
-    for(const leg of branchLegs(br,st)){
+    /* 同名站若主线 / 别的岔路已经画过，这里不再重复叠一遍（"一个不能多"） */
+    if(brHubTaken('platform',st)) continue;
+    const nm=String(st.name||'').trim();
+    /* 岔路上的大站也要有站体（和主线同一个观感） */
+    const bcls=st.cls||'';
+    if(bcls==='te') drawBranchBigStation(br,st,bs);
+    const legs=branchLegs(br,st);
+    for(const leg of legs){
       const PH=platH(st), PW=platW(st);
       const sA2=st.center+SW_IN_END, sB2=st.center+PLAT_END;
       const oIn=s=>leg.baseX+leg.sign*(sideOffsetForStation(s,st)+BG+0.3);
       const oOut=s=>oIn(s)+leg.sign*PW;
       const oSlp=s=>oOut(s)+leg.sign*PLAT_SLOPE_W;
-      fillPolyBranch(br,[{offset:oSlp(sA2),y:0,s:sA2},{offset:oOut(sA2),y:PH,s:sA2},
-                         {offset:oOut(sB2),y:PH,s:sB2},{offset:oSlp(sB2),y:0,s:sB2}],'#a8a8a8');
-      fillPolyBranch(br,[{offset:oIn(sA2),y:PH,s:sA2},{offset:oOut(sA2),y:PH,s:sA2},
-                         {offset:oOut(sB2),y:PH,s:sB2},{offset:oIn(sB2),y:PH,s:sB2}],'#f2f2f2');
-      fillPolyBranch(br,[{offset:oIn(sA2),y:0,s:sA2},{offset:oIn(sA2),y:PH,s:sA2},
-                         {offset:oIn(sB2),y:PH,s:sB2},{offset:oIn(sB2),y:0,s:sB2}],'#d4d4d4');
+      /* 站台面沿里程分段（与主线 drawOnePlatform 同一做法）：
+         整块长四边形只能用平均距离排序 → 遮挡关系全错。 */
+      const SEGL=18;
+      const NS=Math.max(1,Math.ceil((sB2-sA2)/SEGL));
+      for(let i=0;i<NS;i++){
+        const a=sA2+(sB2-sA2)*i/NS, b=sA2+(sB2-sA2)*(i+1)/NS;
+        fillPolyBranch(br,[{offset:oSlp(a),y:0,s:a},{offset:oOut(a),y:PH,s:a},
+                           {offset:oOut(b),y:PH,s:b},{offset:oSlp(b),y:0,s:b}],'#a8a8a8');
+        fillPolyBranch(br,[{offset:oIn(a),y:PH,s:a},{offset:oOut(a),y:PH,s:a},
+                           {offset:oOut(b),y:PH,s:b},{offset:oIn(b),y:PH,s:b}],'#f2f2f2');
+        fillPolyBranch(br,[{offset:oIn(a),y:0,s:a},{offset:oIn(a),y:PH,s:a},
+                           {offset:oIn(b),y:PH,s:b},{offset:oIn(b),y:0,s:b}],'#d4d4d4');
+      }
+      /* 两端端面（与主线同色） */
       if(bs<sA2-0.5||bs>sB2+0.5){
         fillPolyBranch(br,[{offset:oIn(sA2),y:PH,s:sA2},{offset:oOut(sA2),y:PH,s:sA2},
                            {offset:oSlp(sA2),y:0,s:sA2},{offset:oIn(sA2),y:0,s:sA2}],'#8a9098');
         fillPolyBranch(br,[{offset:oIn(sB2),y:PH,s:sB2},{offset:oOut(sB2),y:PH,s:sB2},
                            {offset:oSlp(sB2),y:0,s:sB2},{offset:oIn(sB2),y:0,s:sB2}],'#7a8088');
       }
+      /* 黄色安全线 */
       if(needSafetyLine(st)){
         for(let s=Math.ceil(sA2/0.6)*0.6;s<sB2;s+=0.6){
           fillPolyBranch(br,[
@@ -7252,28 +8641,444 @@ function drawBranchPlatforms(br,sA,sB,bs){
           ],'#f5c518');
         }
       }
+      /* 站台面细纹 */
       for(let s=Math.ceil(sA2/1.2)*1.2;s<sB2;s+=1.2){
         fillPolyBranch(br,[
           {offset:oIn(s),y:PH+0.006,s:s},{offset:oOut(s),y:PH+0.006,s:s},
           {offset:oOut(s),y:PH+0.006,s:s+0.035},{offset:oIn(s),y:PH+0.006,s:s+0.035}
         ],'rgba(175,175,175,0.75)');
       }
+      /* 机车停车位置标（与主线同一位置：正向站台端） */
+      const stopS=st.center+PLAT_END-10;
+      drawBranchStopBoard(br,oIn(stopS)+leg.sign*1.2,stopS,PH);
+    }
+    /* 雨棚（一等无柱 / 二等有柱 / 四等有柱）：与主线共用 drawCanopyCommon，
+       只是填充与柱体走岔路版本 → 逐像素同规格。 */
+    if(hasCanopy(st)&&bcls!=='te'){
+      drawCanopyCommon(st,legs,
+        (pts,fill)=>fillPolyBranch(br,pts,fill),
+        (sc,d,oL,oR,yB,yT,cf,cb,cs,wc)=>drawBranchAABB(br,sc,d,oL,oR,yB,yT,cf,cb,cs,wc),
+        BG+0.3);
     }
   }
 }
 
-/* 岔路统一入口：按与主线完全相同的绘制阶段分派。
-   主线层级：布景 → 接触网 → 道砟 → 站台 → 轨枕 → 钢轨，
-   岔路插在对应阶段之后（钢轨在主线之前，保证主线压最上层）。 */
+/* 岔路版机车停车位置标（与主线 drawStopBoard 同规格） */
+function drawBranchStopBoard(br,offset,sSign,PH){
+  const y0=PH+0.4,y1=y0+3.0,w=0.7;
+  const poleW=w*0.35;
+  const pB0=projectBranch(br,offset-poleW/2,0,sSign);
+  const pB1=projectBranch(br,offset+poleW/2,0,sSign);
+  const pT0=projectBranch(br,offset-poleW/2,y0,sSign);
+  const pT1=projectBranch(br,offset+poleW/2,y0,sSign);
+  if(pB0&&pB1&&pT0&&pT1){
+    ctx.beginPath();
+    ctx.moveTo(pB0.x,pB0.y);ctx.lineTo(pB1.x,pB1.y);
+    ctx.lineTo(pT1.x,pT1.y);ctx.lineTo(pT0.x,pT0.y);
+    ctx.closePath();
+    ctx.fillStyle='#5a6670';ctx.fill();
+  }
+  const p1=projectBranch(br,offset-w/2,y1,sSign);
+  const p2=projectBranch(br,offset+w/2,y1,sSign);
+  const p3=projectBranch(br,offset+w/2,y0,sSign);
+  const p4=projectBranch(br,offset-w/2,y0,sSign);
+  if(!p1||!p2||!p3||!p4)return;
+  ctx.beginPath();
+  ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
+  ctx.lineTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.closePath();
+  ctx.fillStyle='#1e88e5';ctx.fill();
+  const cx=(p1.x+p2.x+p3.x+p4.x)/4;
+  const cyT=(p1.y+p2.y)/2,cyB=(p3.y+p4.y)/2;
+  const tH=cyB-cyT;
+  if(tH>4){
+    ctx.fillStyle='#fff';
+    ctx.font=`bold ${Math.max(6,tH*0.5)}px sans-serif`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText('8',cx,(cyT+cyB)/2);
+    ctx.textAlign='left';ctx.textBaseline='alphabetic';
+  }
+}
+
+function eachBranch(cb){
+  if(appState!=='PLAYING'&&appState!=='PAUSED') return;
+  if(!currentLine||!currentStations||!currentStations.length) return;
+  /* 开窗方式（用户 2026-11-27：岔路与汇入要分开处理）：
+     以前只用「锚站 anchorS」判断，几百公里的长线路（京哈、京广）锚站在远处，
+     一整个被跳过 —— 出站就看不见。现在改按【每个路径点离主线哪个里程最近】(ms)
+     开窗：列车前后 ±1400 之内的主线里程，对应的岔路那几段就画。
+     这样并行的岔路能画到面前，汇入处（ms 就在列车附近）也一定会画出来。 */
+  const WIN=1100;
+  for(const br of buildBranches()){
+    const bs=br.anchorCum+(trainPos-br.anchorS);
+    const P=br.path, N=P.length;
+    const subs=[];
+    let cur=null;
+    for(let i=0;i<N;i++){
+      const ms=P[i].ms, p=P[i];
+      /* 两个条件任一满足就画：
+         ① 这段离「列车所在的主线里程」够近（汇入/并行段靠这个）；
+         ② 这段本身离摄像机够近（岔路离开主线后、地图上摆在旁边的那截靠这个，
+            否则 mb=null 的点会被锚站窗口误杀 —— 京哈出北京后就是这样消失的）。 */
+      const nearCam=Math.hypot(p.x-camWorldX,p.z-camWorldZ)<1500;
+      const inWin=nearCam || (ms!==null&&ms!==undefined && Math.abs(ms-trainPos)<WIN);
+      if(inWin){ if(cur===null) cur=Math.max(0,p.cum-90); }
+      else if(cur!==null){ subs.push([cur,Math.min(br.trackEnd,p.cum+90)]); cur=null; }
+    }
+    if(cur!==null) subs.push([cur,br.trackEnd]);
+    /* 用户 2026-11-28：不做任何「扣段」—— 岔路在窗口内一律整段画，
+       哪怕它正好压在主线中心线上（那两道钢轨会重叠，同色不可见，但不会被砍掉）。 */
+    const work=subs;
+    for(const sp of work){
+      const a=Math.max(0,sp[0]), b=Math.min(br.trackEnd,sp[1]);
+      /* 长线路（京哈 64km）按「近摄像机」开窗会切出很多 <60 的小段，
+         以前一律丢掉 → 整条线几乎不画。放宽到 25。 */
+      if(b-a<25) continue;
+      /* 逐段做摄像机距离剔除（这段的中心点离摄像机太远就不画） */
+      const qc=branchPoint(br,(a+b)/2);
+      if(qc && Math.hypot(qc.x-camWorldX,qc.z-camWorldZ)>1500) continue;
+      cb(br,a,b,bs);
+    }
+  }
+}
+
+/* 枢纽站只画「一套」配线 —— 同名站若主线已画，或别的岔路在同一绘制阶段已画过，
+   这条岔路就不再画它的侧线/站台/站体。否则两套股道按各自朝向摆，永远差那么一点。 */
+const BR_HUB_CLAIM={};
+function brHubTaken(phase,st){
+  const nm=String(st.name||'').trim();
+  for(const s2 of (currentStations||[]))
+    if(String(s2.name||'').trim()===nm) return true;
+  let set=BR_HUB_CLAIM[phase];
+  if(!set){ set=new Set(); BR_HUB_CLAIM[phase]=set; }
+  if(set.has(nm)) return true;
+  set.add(nm);
+  return false;
+}
+
 function drawBranchTracks(phase){
-  if(phase==='scenery')        eachBranch((br,sA,sB)=>drawBranchScenery(br,sA,sB));
+  if(phase==='scenery'){ for(const k in BR_HUB_CLAIM) BR_HUB_CLAIM[k].clear();
+                         eachBranch((br,sA,sB)=>drawBranchScenery(br,sA,sB)); }
   else if(phase==='catenary')  eachBranch((br,sA,sB)=>drawBranchCatenary(br,sA,sB));
   else if(phase==='ballast')   eachBranch((br,sA,sB)=>drawBranchBallast(br,sA,sB));
-  else if(phase==='platform')  eachBranch((br,sA,sB,bs)=>drawBranchPlatforms(br,sA,sB,bs));
-  else if(phase==='sleeper')   eachBranch((br,sA,sB)=>drawBranchSleepers(br,sA,sB));
+  else if(phase==='platform')  eachBranch((br,sA,sB,bs)=>{ drawBranchSignals(br,sA,sB); drawBranchPlatforms(br,sA,sB,bs); });
+  else if(phase==='sleeper')   eachBranch((br,sA,sB,bs)=>drawBranchSleepers(br,sA,sB,bs));
   else if(phase==='rails')     eachBranch((br,sA,sB)=>drawBranchRails(br,sA,sB));
 }
 
+
+/* ================= 透视：按"实体到摄像机的距离"做画家算法 =================
+   用户 2026-11-21：所有的透视关系都按照实体坐标与摄像机的连线，哪个离摄像机
+   近，哪个就显示在上层。
+   做法：铁路实体（道砟/轨枕/钢轨/站台/侧线/接触网/岔路）先入队，
+        用实体自己的相机空间深度 z 排序：z 大的（远）先画，z 小的（近）后画；
+        同一深度再按高度 y 从低到高（钢轨压在道砟/枕木上）。
+   布景（树/房子/山）在 depthBegin() 之前就画完了 → 景观永远不会盖在铁路上面。
+   实现方式：在同一个 IIFE 作用域里【后声明覆盖】核心的
+        fillPolyTrack / drawPole / drawGantry / drawWireFunc / drawSideWire / drawHanger
+   （函数声明提升，后声明的绑定生效）。 */
+var DEPTH_Q=null, DEPTH_SEQ=0;
+function depthBegin(){ DEPTH_Q=[]; DEPTH_SEQ=0; }
+/* 深度按 BAND 分档：同一段距离内（<=6 世界单位）先按高度排，再按精确深度。
+   否则一根 7 单位长的钢轨和它脚下 0.24 单位长的枕木深度会互相错开，
+   出现"枕木压在钢轨上"的错乱。 */
+var DEPTH_BAND=6;
+function depthKey(d,y){
+  /* 用户 2026-11-28：改成【精确距离】排序，高度只在几乎同一距离时起作用。
+     原来 round(d/6)*1000 - y 的毛病：
+       ① 站台（y=1.1）和 4.5 米外的隧道墙落进同一档，墙更高 → 后画 → 把站台整块盖住，
+          看起来就是「站台透明、挡不住隧道体」；
+       ② 档位边界让重叠的岔路钢轨来回换序 → 顺着跑的时候一片白线在闪。
+     现在：k = d - (y/99)*0.12 —— 距离差 1 单位就一定按距离，只有 d 几乎相等时才用高度
+     （钢轨 0.16 压在道砟 0.005 上，仍然成立）。 */
+  const yy=y<0?0:(y>99?99:y);
+  return d - (yy/99)*0.12;
+}
+function depthPush(d,y,fn){
+  if(!DEPTH_Q){ fn(); return; }
+  DEPTH_Q.push({k:depthKey(d,y), n:DEPTH_SEQ++, fn:fn});
+}
+function depthFlush(){
+  if(!DEPTH_Q) return;
+  const q=DEPTH_Q;
+  DEPTH_Q=null;
+  q.sort((a,b)=> b.k-a.k || a.n-b.n);
+  for(let i=0;i<q.length;i++) q[i].fn();
+}
+
+/* ===== 屏幕空间裁剪（帧率关键）=====
+   相机附近的物体投影后可能变成【横跨整个屏幕的巨大多边形】
+   （近裁剪面只保证 z>Z_NEAR，不保证在视口内）。Canvas 填充这种路径
+   要处理几百万甚至几亿像素的包围盒，即使实际只有一小块可见。
+   实测：地面单块投影面积 3.3 亿像素²（屏幕才 56 万），单帧就能吃掉 30ms。
+
+   ★ 重要教训（用户 2026-11-28 报「汇入处下陷」）：
+     这里原来先把坐标【硬钳到 ±3000px】再去裁剪 —— 错得离谱。
+     相机附近的物体（站台面/道砟/地面）投影后坐标是几十万~上百万，
+     钳位会把顶点硬拉到固定位置 → 多边形形状被扭曲成斜面 →
+     画面上就是「站台/地面在汇入处突然塌下去一块」。
+     对照实验：关掉钳位后下陷立刻消失。
+     正确做法：【只做 Sutherland–Hodgman 视口裁剪，不动坐标】——
+     SH 算法本来就会把视口外的部分裁到边界线上，形状保持正确；
+     唯一要防的是超大坐标下的浮点精度问题（见下面的安全求交）。 */
+const CLIP_M=2;                 // 视口外扩 2 像素
+function clipToViewport(pts){
+  let poly=pts;
+  const edges=[
+    {inside:p=>p.x>=-CLIP_M,  inter:(a,b)=>{const d=b.x-a.x;
+        if(d===0) return {x:-CLIP_M,y:a.y};
+        const t=(-CLIP_M-a.x)/d;
+        return {x:-CLIP_M,y:a.y+(b.y-a.y)*t};}},
+    {inside:p=>p.x<=W+CLIP_M,  inter:(a,b)=>{const d=b.x-a.x;
+        if(d===0) return {x:W+CLIP_M,y:a.y};
+        const t=(W+CLIP_M-a.x)/d;
+        return {x:W+CLIP_M,y:a.y+(b.y-a.y)*t};}},
+    {inside:p=>p.y>=-CLIP_M,  inter:(a,b)=>{const d=b.y-a.y;
+        if(d===0) return {x:a.x,y:-CLIP_M};
+        const t=(-CLIP_M-a.y)/d;
+        return {x:a.x+(b.x-a.x)*t,y:-CLIP_M};}},
+    {inside:p=>p.y<=H+CLIP_M,  inter:(a,b)=>{const d=b.y-a.y;
+        if(d===0) return {x:a.x,y:H+CLIP_M};
+        const t=(H+CLIP_M-a.y)/d;
+        return {x:a.x+(b.x-a.x)*t,y:H+CLIP_M};}}
+  ];
+  for(const e of edges){
+    if(!poly.length) return poly;
+    const out=[];
+    for(let i=0;i<poly.length;i++){
+      const a=poly[i], b=poly[(i+1)%poly.length];
+      const ai=e.inside(a), bi=e.inside(b);
+      if(ai) out.push(a);
+      if(ai!==bi){
+        const p=e.inter(a,b);
+        if(isFinite(p.x)&&isFinite(p.y)) out.push(p);
+      }
+    }
+    poly=out;
+  }
+  return poly;
+}
+
+function fillPolyTrack(ptsTrack,fill,skipBoost){
+  const cam=ptsTrack.map(p=>{const w=trackToWorld(p.offset,p.s);return worldToCam(w.x,p.y,w.z);});
+  const c=clipCam(cam,Z_NEAR);
+  if(c.length<3)return;
+  const xs=[],ys=[];
+  let dz=0, ay=0, minx=1e9, maxx=-1e9, miny=1e9, maxy=-1e9;
+  for(let i=0;i<c.length;i++){
+    const px=W*0.5+FOCAL*c[i].x/c[i].z;
+    const py=HORIZON+FOCAL*(CAM_Y-c[i].y)/c[i].z;
+    xs.push(px); ys.push(py);
+    if(px<minx)minx=px; if(px>maxx)maxx=px;
+    if(py<miny)miny=py; if(py>maxy)maxy=py;
+    dz+=c[i].z; ay+=c[i].y;
+  }
+  if(maxx<-16||minx>W+16||maxy<-16||miny>H+16) return;
+  if(dz/c.length > 1000) return;
+  let style=fill;
+  if(fill&&!skipBoost){
+    let avg=0;
+    for(let i=0;i<ptsTrack.length;i++) avg+=ptsTrack[i].s;
+    avg/=ptsTrack.length;
+    const boost=hlBoostAt(avg);
+    if(boost>0) style=hlBrighten(fill,boost);
+  }
+  let minEdge=1e9;
+  for(let ei=0;ei<xs.length;ei++){
+    const ej=(ei+1)%xs.length;
+    const ed=Math.hypot(xs[ei]-xs[ej], ys[ei]-ys[ej]);
+    if(ed<minEdge) minEdge=ed;
+  }
+  /* 屏幕空间裁剪：相机附近的物体投影后可能是横跨全屏的巨大多边形，
+     Canvas 填充这种路径极慢（上行方向单帧总面积比下行大 40%）。
+     裁到视口内再画，填充量降到可见部分。 */
+  let dxs=xs, dys=ys;
+  if(minEdge>=1.2){
+    const sp=[];
+    for(let i=0;i<xs.length;i++) sp.push({x:xs[i],y:ys[i]});
+    const cp=clipToViewport(sp);
+    if(cp.length<3) return;
+    dxs=cp.map(p=>p.x); dys=cp.map(p=>p.y);
+  }
+  depthPush(dz/c.length, ay/c.length, ()=>{
+    ctx.beginPath();
+    for(let i=0;i<dxs.length;i++){ if(i===0)ctx.moveTo(dxs[i],dys[i]); else ctx.lineTo(dxs[i],dys[i]); }
+    ctx.closePath();
+    if(!style) return;
+    if(minEdge<1.2){ ctx.strokeStyle=style; ctx.lineWidth=1.2; ctx.stroke(); }
+    else { ctx.fillStyle=style; ctx.fill(); }
+  });
+}
+
+function drawPole(offset,s,dir){
+  const w0=trackToWorld(offset,s);
+  if(roccHit(w0.x,w0.z,'m'+(offset-dir*2.0))) return;   // 下端压到道砟 → 隐身
+  const pB=projectTrack(offset,0,s);
+  const pT=projectTrack(offset,8.5,s);
+  const pA=projectTrack(offset-dir*2.2,8.0,s);
+  if(!pB||!pT||!pA)return;
+  const z=pB.z;
+  depthPush(z, 4, ()=>{
+    ctx.strokeStyle='#5a6670';
+    const wPx=Math.max(1.5,0.18*FOCAL/pB.z);
+    ctx.lineWidth=wPx;
+    ctx.beginPath();ctx.moveTo(pB.x,pB.y);ctx.lineTo(pT.x,pT.y);ctx.stroke();
+    ctx.lineWidth=Math.max(1,wPx*0.7);
+    ctx.beginPath();ctx.moveTo(pT.x,pT.y);ctx.lineTo(pA.x,pA.y);ctx.stroke();
+  });
+}
+
+function drawGantry(s,hw,yB,yT){
+  const pLB=projectTrack(-hw,yB,s),pLT=projectTrack(-hw,yT,s);
+  const pRB=projectTrack(hw,yB,s),pRT=projectTrack(hw,yT,s);
+  if(!pLB||!pLT||!pRB||!pRT)return;
+  const gL=trackToWorld(-hw,s), gR=trackToWorld(hw,s);
+  const hideL=roccHit(gL.x,gL.z,null), hideR=roccHit(gR.x,gR.z,null);
+  depthPush(pLB.z, 4, ()=>{
+    ctx.strokeStyle='#5a6670';
+    const wPx=Math.max(1.5,0.18*FOCAL/pLB.z);
+    ctx.lineWidth=wPx;
+    if(!hideL){ ctx.beginPath();ctx.moveTo(pLB.x,pLB.y);ctx.lineTo(pLT.x,pLT.y);ctx.stroke(); }
+    if(!hideR){ ctx.beginPath();ctx.moveTo(pRB.x,pRB.y);ctx.lineTo(pRT.x,pRT.y);ctx.stroke(); }
+    ctx.lineWidth=Math.max(1,wPx*0.7);
+    ctx.beginPath();ctx.moveTo(pLT.x,pLT.y);ctx.lineTo(pRT.x,pRT.y);ctx.stroke();
+  });
+}
+
+function drawWireFunc(offsetFn,sA,sB){
+  if(sB<=sA)return;
+  const segs=Math.max(4,Math.ceil((sB-sA)/12));
+  const pts=[];
+  let prevP=null;
+  for(let i=0;i<=segs;i++){
+    const s=sA+(sB-sA)*i/segs;
+    const off=typeof offsetFn==='function'?offsetFn(s):offsetFn;
+    const p=projectTrack(off,WIRE_Y,s);
+    if(!p){prevP=null;continue;}
+    if(prevP) pts.push([prevP,p]);
+    prevP=p;
+  }
+  if(!pts.length) return;
+  let zs=0,yy=0;
+  for(const pr of pts){ zs+=(pr[0].z+pr[1].z)/2; yy+=WIRE_Y; }
+  depthPush(zs/pts.length, WIRE_Y, ()=>{
+    ctx.strokeStyle='rgba(120,130,140,0.85)';
+    ctx.lineWidth=1.5;
+    for(const pr of pts){
+      ctx.beginPath();ctx.moveTo(pr[0].x,pr[0].y);ctx.lineTo(pr[1].x,pr[1].y);ctx.stroke();
+    }
+  });
+}
+
+function drawSideWire(baseX,sign,st,sA,sB){
+  if(sB<=sA)return;
+  const segs=Math.max(4,Math.ceil((sB-sA)/6));
+  const pts=[];
+  let prevP=null;
+  for(let i=0;i<=segs;i++){
+    const s=sA+(sB-sA)*i/segs;
+    const off=sideOffsetForStation(s,st);
+    if(off<0.05){prevP=null;continue;}
+    const p=projectTrack(baseX+sign*off,WIRE_Y,s);
+    if(!p){prevP=null;continue;}
+    if(prevP) pts.push([prevP,p]);
+    prevP=p;
+  }
+  if(!pts.length) return;
+  let zs=0;
+  for(const pr of pts) zs+=(pr[0].z+pr[1].z)/2;
+  depthPush(zs/pts.length, WIRE_Y, ()=>{
+    ctx.strokeStyle='rgba(120,130,140,0.85)';
+    ctx.lineWidth=1.5;
+    for(const pr of pts){
+      ctx.beginPath();ctx.moveTo(pr[0].x,pr[0].y);ctx.lineTo(pr[1].x,pr[1].y);ctx.stroke();
+    }
+  });
+}
+
+function drawHanger(offset,s,yT,yB){
+  const pT=projectTrack(offset,yT,s);
+  const pB=projectTrack(offset,yB,s);
+  if(!pT||!pB)return;
+  depthPush(pB.z, (yT+yB)/2, ()=>{
+    ctx.strokeStyle='rgba(100,110,120,0.75)';
+    ctx.lineWidth=1;
+    ctx.beginPath();ctx.moveTo(pT.x,pT.y);ctx.lineTo(pB.x,pB.y);ctx.stroke();
+  });
+}
+
+
+/* ============ 布景也参与深度排序，并且绝不立在铁路上 ============
+   用户 2026-11-23 指出：靠"布景先画、铁路后画"只能让铁路盖住景观，
+   既违背"谁离摄像机近谁在上层"，也保证不了"景观不在铁路上"。
+   正确做法两条：
+   ① 布景和铁路放进【同一个】深度队列，统一按到摄像机的距离排序；
+   ② 布景画之前先做道砟占位检测，脚下（含占地范围）压在任何一条线路的
+      道砟上就整棵不画 —— 这才是"景观不在铁路上"的真正保证。 */
+function sceneryOnRail(wx,wz,obj){
+  const hw=(obj&&obj.w)?(obj.w*0.5):0.5;
+  if(roccHit(wx,wz,null)) return true;
+  if(hw>1.2){
+    if(roccHit(wx+hw,wz,null)||roccHit(wx-hw,wz,null)||
+       roccHit(wx,wz+hw,null)||roccHit(wx,wz-hw,null)) return true;
+  }
+  return false;
+}
+
+function drawSceneryLayer(){
+  const v=getVisibleRange(40,600);
+  const sMin=v[0], sMax=v[1];
+  const tv=getVisibleRange(60,1500);
+  const tMin=tv[0], tMax=tv[1];
+  const items=[];
+  for(const obj of SCENERY){
+    if(obj.s<sMin||obj.s>sMax) continue;
+    if(inAnyTunnel(obj.s)) continue;                 // 洞内的树/房埋在岩体里，不画
+    let skip=false;
+    for(const st of currentStations){
+      if(isTe(st)&&Math.abs(obj.s-st.center)<165){skip=true;break;}
+    }
+    if(skip) continue;
+    const off=obj.side*obj.offset;
+    const w=trackToWorld(off,obj.s);
+    if(sceneryOnRail(w.x,w.z,obj)) continue;         // 不得立在铁路上
+    const cam=worldToCam(w.x,0,w.z);
+    if(cam.z<Z_NEAR) continue;
+    items.push({o:obj,d:cam.z});
+  }
+  /* 隧道（大山跨线）按距离参与同一排序 */
+  for(const tn of TUNNELS){
+    if(tn.sB<tMin||tn.sA>tMax) continue;
+    if(_curTunnel===tn) continue;                    // 洞内由 drawTunnelRockAt/Shell 负责
+    const sN=Math.max(tn.sA,Math.min(tn.sB,trainPos));
+    const w=trackToWorld(0,sN);
+    const cam=worldToCam(w.x,0,w.z);
+    if(cam.z<Z_NEAR) continue;
+    items.push({o:{type:'tunnel',tn:tn},d:cam.z});
+  }
+  for(const it of items){
+    const o=it.o, d=it.d;
+    depthPush(d, 0, ()=>{
+      if(o.type==='tunnel') drawTunnelMountain(o.tn);
+      else if(o.type==='tree') drawTree(o);
+      else if(o.type==='cityBuilding') drawCityBuilding(o);
+      else drawSceneryHouse(o);
+    });
+  }
+}
+
+/* 洞内岩体蒙版是【屏幕空间】的整屏遮罩，没有真实的几何深度，
+   按"远端洞口的距离"插进队列：比它远的（洞外的布景）先画、被它盖住，
+   比它近的（洞内的钢轨/洞壁）后画、仍然可见。 */
+function depthPushAt(d,fn){
+  if(!DEPTH_Q){ fn(); return; }
+  DEPTH_Q.push({k:Math.round(d/DEPTH_BAND)*1000+1, n:DEPTH_SEQ++, fn:fn});
+}
+function drawTunnelRockAt(tn){
+  const exitS = dirSign()>0 ? tn.sB : tn.sA;
+  const w=trackToWorld(0,exitS);
+  const cam=worldToCam(w.x,0,w.z);
+  depthPushAt(Math.max(Z_NEAR+1, cam.z), ()=>{ drawTunnelRock(tn); });
+}
 /* ================= 我的档案：用户名 / EXP 等级 / 累计里程时长 / 成就 =================
    数据存 localStorage（jjsim_profile_v1）：
    {name, exp, km, minutes, runs, ach:[]}
@@ -7321,22 +9126,68 @@ const ACHIEVEMENTS=[
   {id:'lv10',   icon:'🌟', name:'十级司机',   desc:'等级达到 LV10',          test:p=>lvOf(p.exp)>=10}
 ];
 
-/* 本次任务记录（开局时填） */
-const runInfo={startMin:0, startPos:0, taskKm:0};
+/* 本次任务记录（开局 / 读档时填） */
+const runInfo={taskKey:'', startMin:0, startPos:0, taskKm:0};
+
+/* 任务总里程 = 每一个经由线路"起止站里程差值"相加（用户 2026-11-21 明确）。
+   直接读 task.via，不依赖当前驾驶态 —— 读档续跑、跨任务都不会记错。 */
+function taskViaKm(task){
+  let sum=0;
+  const via=(task&&task.via)||[];
+  for(const v of via){
+    const ln=LINES[v&&v.lineId];
+    if(!ln||!Array.isArray(ln.stations)) continue;
+    const key=s=>String(s.name||'').trim();
+    const a=ln.stations.find(s=>key(s)===String(v.from||'').trim());
+    const b=ln.stations.find(s=>key(s)===String(v.to||'').trim());
+    if(!a||!b) continue;
+    sum+=Math.abs((+b.km||0)-(+a.km||0));
+  }
+  return sum;
+}
 function profileBeginRun(){
+  runInfo.taskKey=currentTaskKey||'';
   runInfo.startMin=gameTimeMin;
   runInfo.startPos=trainPos;
-  const sts=(currentLine&&currentLine.stations)||[];
-  runInfo.taskKm = sts.length>1 ? Math.abs(+sts[sts.length-1].km - +sts[0].km) : 0;
+  let km=taskViaKm(TASKS[runInfo.taskKey]);
+  if(!(km>0)){                       // 兜底：实在读不到经由就用复合线路首末里程差
+    const sts=(currentLine&&currentLine.stations)||[];
+    km = sts.length>1 ? Math.abs(+sts[sts.length-1].km - +sts[0].km) : 0;
+  }
+  runInfo.taskKm=km;
+}
+
+/* 读档续跑：沿用存档里记下的起点（老存档没记就从存档时刻算起），
+   并重新按 via 算总里程 —— 否则读档跑完会记 0 里程 / 离谱时长。 */
+function profileResumeRun(taskKey, savedStartMin, savedGameTimeMin, savedKm){
+  runInfo.taskKey=taskKey||currentTaskKey||'';
+  runInfo.startMin=(typeof savedStartMin==='number'&&isFinite(savedStartMin))
+      ? savedStartMin
+      : ((typeof savedGameTimeMin==='number'&&isFinite(savedGameTimeMin))?savedGameTimeMin:gameTimeMin);
+  runInfo.startPos=trainPos;
+  let km=taskViaKm(TASKS[runInfo.taskKey]);
+  if(!(km>0)) km=(typeof savedKm==='number'&&savedKm>0)?savedKm:runInfo.taskKm;
+  runInfo.taskKm=km;
 }
 
 /* 任务结束：成功才累积 EXP / 里程 / 时长，并检查成就 */
 function profileRecordRun(failed){
   if(failed) return null;
-  const dur=Math.max(0, gameTimeMin-runInfo.startMin);
+  /* 里程：按经由起止站里程差重算（用户口径），拿不到才用开局缓存 */
+  let km=taskViaKm(TASKS[currentTaskKey]);
+  if(!(km>0)) km=(runInfo.taskKey===currentTaskKey)?runInfo.taskKm:0;
+  /* 时长：起点必须属于本次任务；不属于就退回"本任务计划起点"，
+     绝不让负数被夹成 0、也不让跨任务串账 */
+  let base=runInfo.startMin;
+  if(runInfo.taskKey!==currentTaskKey){
+    const st=(currentStations||[]).find(s=>s.stop);
+    base=st?hhmmToMin(st.arr):gameTimeMin;
+  }
+  let dur=gameTimeMin-base;
+  if(!isFinite(dur)||dur<0) dur=0;
   const gained=Math.max(0, Math.round(score||0));
   PROFILE.exp += gained;
-  PROFILE.km += runInfo.taskKm;
+  PROFILE.km += km;
   PROFILE.minutes += dur;
   PROFILE.runs += 1;
   const newly=[];
@@ -7344,7 +9195,7 @@ function profileRecordRun(failed){
     if(PROFILE.ach.indexOf(a.id)<0 && a.test(PROFILE)){ PROFILE.ach.push(a.id); newly.push(a); }
   }
   saveProfile();
-  return {exp:gained, km:runInfo.taskKm, minutes:dur, ach:newly};
+  return {exp:gained, km:km, minutes:dur, ach:newly};
 }
 
 /* 时长格式：x 小时 y 分 */
@@ -7473,6 +9324,7 @@ bindMapCanvas(cv,()=>MAP_VIEW,true);
   const sel=document.getElementById('map-sel');
   if(sel) sel.addEventListener('change',()=>{
     MAP_SEL=sel.value; MAP_HOME_FITTED=false;
+    MAP_UNDO.length=0; MAP_EDIT_DIRTY=false; MAP_CURVE_DRAG=null;   // 换地图清空弯道撤销栈
     renderMapPage(); renderMapCanvas(true);
   });
   const nb=document.getElementById('map-new-btn');
