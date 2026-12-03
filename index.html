@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1128-2045</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1203-1900</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -193,8 +193,8 @@ border-bottom:1px solid rgba(110,175,240,0.3);background:rgba(10,18,32,0.9)}
 .bs-line3{font-size:10px;line-height:1.25;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #board-info{margin-top:6px;font-size:11px;line-height:1.5;font-family:monospace;display:none}
 #board-info .bi-title{color:#93c5fd;font-weight:700;font-size:12px;margin-bottom:2px;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#board-info .bi-row{color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-overflow:clip}
+#board-info .bi-row{color:#cbd5e1;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-overflow:clip}
 #board-info .bi-k{color:#7dd3fc}
 #info{position:fixed;top:10px;right:10px;font-size:12px;color:#93c5fd;
 background:rgba(0,0,0,0.6);padding:6px 10px;border-radius:6px;z-index:5;
@@ -249,7 +249,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1128-2045</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1203-1900</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -1298,7 +1298,13 @@ const LX=-2.5,RX=+2.5,SIDE_OFF=3.0;
 const SW_IN_START=-180,SW_IN_END=-80,PLAT_END=+80,SW_OUT_END=+180;
 const PLAT_W_SMALL=2.6,PLAT_W_BIG=4.0;
 function platW(st){return isHighPlat(st)?PLAT_W_BIG:PLAT_W_SMALL;}
-const PLAT_H_SMALL=0.55,PLAT_H_BIG=1.10;
+const PLAT_H_SMALL=0.85,PLAT_H_BIG=1.10;   /* 低站台抬高：0.55→0.85，立面才有高度、不再是"一块地板" */
+/* 站台立体配色：顶面亮、内立面与外斜坡按站台等级加深，形成体积感。
+   低站台原来三面颜色都接近地面灰，透视下只剩一条台面白线（用户 2026-12-03 报的"只剩地板"）。 */
+function platFaceColors(st){
+  if(isHighPlat(st)) return {in:'#d4d4d4', slp:'#a8a8a8', cap:'#b9bfc5', ea:'#8a9098', eb:'#7a8088'};
+  return {in:'#b4bbc2', slp:'#8d949c', cap:'#9ba2a9', ea:'#767d85', eb:'#6a7179'};
+}
 function platH(st){return isHighPlat(st)?PLAT_H_BIG:PLAT_H_SMALL;}
 
 // ========== 车站等级 ==========
@@ -1307,8 +1313,8 @@ function platH(st){return isHighPlat(st)?PLAT_H_BIG:PLAT_H_SMALL;}
 // 4 四等(低站台·有柱雨棚) · 5 五等(低站台·无雨棚 = 原小站)
 /* 二等/四等站分「全雨棚」「半雨棚」：下拉值带 h 后缀表示半雨棚，
    存 cls 时去掉后缀、另记 capHalf=true（半雨棚 = 只有站台 1/4~3/4 段有棚）。 */
-const STATION_CLASSES=['te','1','2','2h','3','4','4h','5'];
-const CLASS_LABELS={te:'特等站','1':'一等站','2':'二等站（全雨棚）','2h':'二等站（半雨棚）',
+const STATION_CLASSES=['te','1','1h','2','2h','3','4','4h','5'];
+const CLASS_LABELS={te:'特等站','1':'一等站（全雨棚）','1h':'一等站（半雨棚）','2':'二等站（全雨棚）','2h':'二等站（半雨棚）',
                     '3':'三等站','4':'四等站（全雨棚）','4h':'四等站（半雨棚）','5':'五等站'};
 function clsOf(st){ return st&&st.cls ? st.cls : (st&&st.big ? 'te' : '5'); }
 function isTe(st){ return clsOf(st)==='te'; }
@@ -1352,6 +1358,7 @@ let trainNo='';
 let trainPos=0,speed=0,throttle=0,elapsed=0,score=0,gameOver=false;
 let camWorldX=0,camWorldZ=0,camHeading=0;
 let sideFollow=0,sideProgress=0,sideTarget=0;
+const SIDE_TRANS_SPEED=2.5;   /* 侧线跟随过渡速度（历史版本值；当前基线漏了定义，补回以免 updateCamera 抛错） */
 let message='',messageTimer=0;
 let checkStopLocked=false;
 let gameState='DRIVING';
@@ -3212,6 +3219,7 @@ function drawOnePlatform(st){
     const oOut=s=>oIn(s)+side*PW;
     const oSlp=s=>oOut(s)+side*PLAT_SLOPE_W;
     const oMid=s=>(oIn(s)+oOut(s))/2;
+    const FC=platFaceColors(st);   /* 站台立体配色（低站台加深立面） */
     /* 站台面沿里程分段入队：整块长四边形只能用「平均距离」排序，
        会让站台与雨棚/隧道墙/站牌之间的遮挡关系错乱（整块覆盖或被盖）。
        每段 18 单位，深度按段自己的实际距离算。 */
@@ -3223,26 +3231,30 @@ function drawOnePlatform(st){
       {offset:oIn(a),y:PH,s:a},{offset:oOut(a),y:PH,s:a},
       {offset:oOut(b),y:PH,s:b},{offset:oIn(b),y:PH,s:b}
     ],'#f2f2f2');
+    /* 压顶边：站台外沿一条深色窄带，让台面有"厚度"，不再像一张纸 */
+    const dCap=(a,b)=>fillPolyTrack([
+      {offset:oOut(a)-side*0.16,y:PH+0.004,s:a},{offset:oOut(a),y:PH+0.004,s:a},
+      {offset:oOut(b),y:PH+0.004,s:b},{offset:oOut(b)-side*0.16,y:PH+0.004,s:b}
+    ],FC.cap);
     const dIn=(a,b)=>fillPolyTrack([
       {offset:oIn(a),y:0,s:a},{offset:oIn(a),y:PH,s:a},
       {offset:oIn(b),y:PH,s:b},{offset:oIn(b),y:0,s:b}
-    ],'#d4d4d4');
+    ],FC.in);
     const dSlp=(a,b)=>fillPolyTrack([
       {offset:oSlp(a),y:0,s:a},{offset:oOut(a),y:PH,s:a},
       {offset:oOut(b),y:PH,s:b},{offset:oSlp(b),y:0,s:b}
-    ],'#a8a8a8');
+    ],FC.slp);
     const dEA=()=>fillPolyTrack([
       {offset:oIn(sA),y:PH,s:sA},{offset:oOut(sA),y:PH,s:sA},
       {offset:oSlp(sA),y:0,s:sA},{offset:oIn(sA),y:0,s:sA}
-    ],'#8a9098');
+    ],FC.ea);
     const dEB=()=>fillPolyTrack([
       {offset:oIn(sB),y:PH,s:sB},{offset:oOut(sB),y:PH,s:sB},
       {offset:oSlp(sB),y:0,s:sB},{offset:oIn(sB),y:0,s:sB}
-    ],'#7a8088');
+    ],FC.eb);
     for(const [a,b] of segs){
-      if(trainPos<sA-0.5){dSlp(a,b);dTop(a,b);dIn(a,b);}
-      else if(trainPos>sB+0.5){dSlp(a,b);dTop(a,b);dIn(a,b);}
-      else{dSlp(a,b);dTop(a,b);dIn(a,b);}
+      /* 立体顺序：外斜坡 → 台面 → 压顶 → 内立面（深度键按各自实际距离入队） */
+      dSlp(a,b);dTop(a,b);dCap(a,b);dIn(a,b);
     }
     /* 端面各画一次 */
     if(trainPos<sA-0.5){dEB();dEA();}
@@ -3648,49 +3660,41 @@ function drawStationBoard(offset,sSign,name,PH){
 }
 
 function drawStopBoard(offset,sSign,PH){
-  const y0=PH+0.4,y1=y0+3.0,w=0.7;
-
-  const poleW=w*0.35;
-  const pB0=projectTrack(offset-poleW/2,0,sSign);
-  const pB1=projectTrack(offset+poleW/2,0,sSign);
-  const pT0=projectTrack(offset-poleW/2,y0,sSign);
-  const pT1=projectTrack(offset+poleW/2,y0,sSign);
-  if(pB0&&pB1&&pT0&&pT1){
+  /* 用户 2026-12-03：停车标做成【有遮挡关系的实体】。
+     原来直接 ctx.fill() 即时绘制，绕开深度队列 → 近处钢轨/道砟画在它之后会盖掉整块牌，
+     远处却又压在近处物体上，透视错乱。现在按真实摄像机距离 depthPush 入队。 */
+  const y0=PH+0.4,y1=y0+3.0,w=0.7, yMid=(y0+y1)/2;
+  const w0=trackToWorld(offset,sSign), c=worldToCam(w0.x,yMid,w0.z);
+  if(c.z<Z_NEAR) return;
+  depthPush(c.z,yMid,()=>{
+    const poleW=w*0.35;
+    const pB0=projectTrack(offset-poleW/2,0,sSign), pB1=projectTrack(offset+poleW/2,0,sSign);
+    const pT0=projectTrack(offset-poleW/2,y0,sSign), pT1=projectTrack(offset+poleW/2,y0,sSign);
+    if(pB0&&pB1&&pT0&&pT1){
+      ctx.beginPath();
+      ctx.moveTo(pB0.x,pB0.y);ctx.lineTo(pB1.x,pB1.y);
+      ctx.lineTo(pT1.x,pT1.y);ctx.lineTo(pT0.x,pT0.y);ctx.closePath();
+      ctx.fillStyle='#5a6670';ctx.fill();
+    }
+    const p1=projectTrack(offset-w/2,y1,sSign), p2=projectTrack(offset+w/2,y1,sSign);
+    const p3=projectTrack(offset+w/2,y0,sSign), p4=projectTrack(offset-w/2,y0,sSign);
+    if(!p1||!p2||!p3||!p4)return;
     ctx.beginPath();
-    ctx.moveTo(pB0.x,pB0.y);
-    ctx.lineTo(pB1.x,pB1.y);
-    ctx.lineTo(pT1.x,pT1.y);
-    ctx.lineTo(pT0.x,pT0.y);
-    ctx.closePath();
-    ctx.fillStyle='#5a6670';
-    ctx.fill();
-  }
-
-  const p1=projectTrack(offset-w/2,y1,sSign);
-  const p2=projectTrack(offset+w/2,y1,sSign);
-  const p3=projectTrack(offset+w/2,y0,sSign);
-  const p4=projectTrack(offset-w/2,y0,sSign);
-  if(!p1||!p2||!p3||!p4)return;
-  ctx.beginPath();
-  ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
-  ctx.lineTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.closePath();
-  ctx.fillStyle='#1e88e5';ctx.fill();
-  const cx=(p1.x+p2.x+p3.x+p4.x)/4;
-  const cyT=(p1.y+p2.y)/2,cyB=(p3.y+p4.y)/2;
-  const tH=cyB-cyT;
-  const text='机车停车位置';
-  const ch=tH/text.length;
-  if(ch>7){
-    ctx.fillStyle='#fff';
-    ctx.font=`bold ${Math.max(7,ch*0.8)}px sans-serif`;
-    ctx.textAlign='center';ctx.textBaseline='middle';
-    for(let i=0;i<text.length;i++)ctx.fillText(text[i],cx,cyT+(i+0.5)*ch);
-    ctx.textAlign='left';ctx.textBaseline='alphabetic';
-  }
+    ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
+    ctx.lineTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.closePath();
+    ctx.fillStyle='#1e88e5';ctx.fill();
+    const cx=(p1.x+p2.x+p3.x+p4.x)/4;
+    const cyT=(p1.y+p2.y)/2,cyB=(p3.y+p4.y)/2;
+    const tH=cyB-cyT, text='机车停车位置', ch=tH/text.length;
+    if(ch>7){
+      ctx.fillStyle='#fff';
+      ctx.font=`bold ${Math.max(7,ch*0.8)}px sans-serif`;
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      for(let i=0;i<text.length;i++)ctx.fillText(text[i],cx,cyT+(i+0.5)*ch);
+      ctx.textAlign='left';ctx.textBaseline='alphabetic';
+    }
+  });
 }
-
-const SIDE_TRANS_SPEED=2.5;
-
 function updateCamera(dt){
   const st=activeSideStation(trainPos);
   if(st)sideTarget=1;else sideTarget=0;
@@ -4169,6 +4173,11 @@ function hideResultUI(){
 }
 
 function drawLKJ(){
+  /* 数据盘自己保证绘制状态干净：地图切回时 textBaseline 若被改成 'top'，
+     这里不重置会导致所有文字整体错位（用户报的「数据盘跑版」）。 */
+  ctx.textBaseline='alphabetic';
+  ctx.textAlign='left';
+  ctx.setLineDash([]);
   const x=16,y=H-150,w=460,h=134;
   ctx.fillStyle='rgba(8,12,20,0.88)';
   ctx.fillRect(x,y,w,h);
@@ -6699,6 +6708,13 @@ function mapPlayerPos(layout){
 
 /* ---------------- 地图绘制 ---------------- */
 function drawMapScene(g,w,h,layout,v,player,withHud,edit){
+  /* 地图绘制会把 textBaseline/font/textAlign 改成自己的值。
+     用 save/try/finally restore 彻底隔离，切回驾驶视角后数据盘排版不再跑版。 */
+  g.save();
+  try{ drawMapSceneBody(g,w,h,layout,v,player,withHud,edit); }
+  finally{ g.restore(); }
+}
+function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
   g.fillStyle='#000'; g.fillRect(0,0,w,h);
   if(!layout||!layout.lines.length){
     g.fillStyle='#9aa4b2'; g.font='15px sans-serif'; g.textAlign='center';
@@ -8612,6 +8628,7 @@ function drawBranchPlatforms(br,sA,sB,bs){
       const oIn=s=>leg.baseX+leg.sign*(sideOffsetForStation(s,st)+BG+0.3);
       const oOut=s=>oIn(s)+leg.sign*PW;
       const oSlp=s=>oOut(s)+leg.sign*PLAT_SLOPE_W;
+      const FC=platFaceColors(st);   /* 与主线同一套立体配色 */
       /* 站台面沿里程分段（与主线 drawOnePlatform 同一做法）：
          整块长四边形只能用平均距离排序 → 遮挡关系全错。 */
       const SEGL=18;
@@ -8619,18 +8636,20 @@ function drawBranchPlatforms(br,sA,sB,bs){
       for(let i=0;i<NS;i++){
         const a=sA2+(sB2-sA2)*i/NS, b=sA2+(sB2-sA2)*(i+1)/NS;
         fillPolyBranch(br,[{offset:oSlp(a),y:0,s:a},{offset:oOut(a),y:PH,s:a},
-                           {offset:oOut(b),y:PH,s:b},{offset:oSlp(b),y:0,s:b}],'#a8a8a8');
+                           {offset:oOut(b),y:PH,s:b},{offset:oSlp(b),y:0,s:b}],FC.slp);
         fillPolyBranch(br,[{offset:oIn(a),y:PH,s:a},{offset:oOut(a),y:PH,s:a},
                            {offset:oOut(b),y:PH,s:b},{offset:oIn(b),y:PH,s:b}],'#f2f2f2');
+        fillPolyBranch(br,[{offset:oOut(a)-leg.sign*0.16,y:PH+0.004,s:a},{offset:oOut(a),y:PH+0.004,s:a},
+                           {offset:oOut(b),y:PH+0.004,s:b},{offset:oOut(b)-leg.sign*0.16,y:PH+0.004,s:b}],FC.cap);
         fillPolyBranch(br,[{offset:oIn(a),y:0,s:a},{offset:oIn(a),y:PH,s:a},
-                           {offset:oIn(b),y:PH,s:b},{offset:oIn(b),y:0,s:b}],'#d4d4d4');
+                           {offset:oIn(b),y:PH,s:b},{offset:oIn(b),y:0,s:b}],FC.in);
       }
       /* 两端端面（与主线同色） */
       if(bs<sA2-0.5||bs>sB2+0.5){
         fillPolyBranch(br,[{offset:oIn(sA2),y:PH,s:sA2},{offset:oOut(sA2),y:PH,s:sA2},
-                           {offset:oSlp(sA2),y:0,s:sA2},{offset:oIn(sA2),y:0,s:sA2}],'#8a9098');
+                           {offset:oSlp(sA2),y:0,s:sA2},{offset:oIn(sA2),y:0,s:sA2}],FC.ea);
         fillPolyBranch(br,[{offset:oIn(sB2),y:PH,s:sB2},{offset:oOut(sB2),y:PH,s:sB2},
-                           {offset:oSlp(sB2),y:0,s:sB2},{offset:oIn(sB2),y:0,s:sB2}],'#7a8088');
+                           {offset:oSlp(sB2),y:0,s:sB2},{offset:oIn(sB2),y:0,s:sB2}],FC.eb);
       }
       /* 黄色安全线 */
       if(needSafetyLine(st)){
@@ -8665,40 +8684,39 @@ function drawBranchPlatforms(br,sA,sB,bs){
 
 /* 岔路版机车停车位置标（与主线 drawStopBoard 同规格） */
 function drawBranchStopBoard(br,offset,sSign,PH){
-  const y0=PH+0.4,y1=y0+3.0,w=0.7;
-  const poleW=w*0.35;
-  const pB0=projectBranch(br,offset-poleW/2,0,sSign);
-  const pB1=projectBranch(br,offset+poleW/2,0,sSign);
-  const pT0=projectBranch(br,offset-poleW/2,y0,sSign);
-  const pT1=projectBranch(br,offset+poleW/2,y0,sSign);
-  if(pB0&&pB1&&pT0&&pT1){
+  /* 同主线：停车标走深度队列，参与遮挡（用户 2026-12-03） */
+  const y0=PH+0.4,y1=y0+3.0,w=0.7, yMid=(y0+y1)/2;
+  const pc=projectBranch(br,offset,yMid,sSign);
+  if(!pc||pc.z<Z_NEAR) return;
+  depthPush(pc.z,yMid,()=>{
+    const poleW=w*0.35;
+    const pB0=projectBranch(br,offset-poleW/2,0,sSign), pB1=projectBranch(br,offset+poleW/2,0,sSign);
+    const pT0=projectBranch(br,offset-poleW/2,y0,sSign), pT1=projectBranch(br,offset+poleW/2,y0,sSign);
+    if(pB0&&pB1&&pT0&&pT1){
+      ctx.beginPath();
+      ctx.moveTo(pB0.x,pB0.y);ctx.lineTo(pB1.x,pB1.y);
+      ctx.lineTo(pT1.x,pT1.y);ctx.lineTo(pT0.x,pT0.y);ctx.closePath();
+      ctx.fillStyle='#5a6670';ctx.fill();
+    }
+    const p1=projectBranch(br,offset-w/2,y1,sSign), p2=projectBranch(br,offset+w/2,y1,sSign);
+    const p3=projectBranch(br,offset+w/2,y0,sSign), p4=projectBranch(br,offset-w/2,y0,sSign);
+    if(!p1||!p2||!p3||!p4)return;
     ctx.beginPath();
-    ctx.moveTo(pB0.x,pB0.y);ctx.lineTo(pB1.x,pB1.y);
-    ctx.lineTo(pT1.x,pT1.y);ctx.lineTo(pT0.x,pT0.y);
-    ctx.closePath();
-    ctx.fillStyle='#5a6670';ctx.fill();
-  }
-  const p1=projectBranch(br,offset-w/2,y1,sSign);
-  const p2=projectBranch(br,offset+w/2,y1,sSign);
-  const p3=projectBranch(br,offset+w/2,y0,sSign);
-  const p4=projectBranch(br,offset-w/2,y0,sSign);
-  if(!p1||!p2||!p3||!p4)return;
-  ctx.beginPath();
-  ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
-  ctx.lineTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.closePath();
-  ctx.fillStyle='#1e88e5';ctx.fill();
-  const cx=(p1.x+p2.x+p3.x+p4.x)/4;
-  const cyT=(p1.y+p2.y)/2,cyB=(p3.y+p4.y)/2;
-  const tH=cyB-cyT;
-  if(tH>4){
-    ctx.fillStyle='#fff';
-    ctx.font=`bold ${Math.max(6,tH*0.5)}px sans-serif`;
-    ctx.textAlign='center';ctx.textBaseline='middle';
-    ctx.fillText('8',cx,(cyT+cyB)/2);
-    ctx.textAlign='left';ctx.textBaseline='alphabetic';
-  }
+    ctx.moveTo(p1.x,p1.y);ctx.lineTo(p2.x,p2.y);
+    ctx.lineTo(p3.x,p3.y);ctx.lineTo(p4.x,p4.y);ctx.closePath();
+    ctx.fillStyle='#1e88e5';ctx.fill();
+    const cx=(p1.x+p2.x+p3.x+p4.x)/4;
+    const cyT=(p1.y+p2.y)/2,cyB=(p3.y+p4.y)/2;
+    const tH=cyB-cyT;
+    if(tH>4){
+      ctx.fillStyle='#fff';
+      ctx.font=`bold ${Math.max(6,tH*0.5)}px sans-serif`;
+      ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText('8',cx,(cyT+cyB)/2);
+      ctx.textAlign='left';ctx.textBaseline='alphabetic';
+    }
+  });
 }
-
 function eachBranch(cb){
   if(appState!=='PLAYING'&&appState!=='PAUSED') return;
   if(!currentLine||!currentStations||!currentStations.length) return;
