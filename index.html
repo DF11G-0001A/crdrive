@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1205-1012</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1205-2040</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -249,7 +249,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1205-1012</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1205-2040</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -1056,6 +1056,12 @@ function getLimitAt(s){
 }
 
 function getTrackNo(st,dir){
+  /* ★ 单线线路的始/末站画成【标准复线车站】（_singleEndpoint：两股正线+两侧线），
+     调度命令必须与地图上的 1/2/3/4 道一致，不能按线路级单线报成 1/2 道。 */
+  if(st&&st._singleEndpoint){
+    if(st.stop) return dir==='down'?3:4;
+    return dir==='down'?1:2;
+  }
   // 复线：下行 正线1道 / 侧线3道，上行 正线2道 / 侧线4道
   // 单线：不论上下行，通过走正线 = 2 道，停车进侧线 = 1 道
   const single = (st&&st._single!==undefined)
@@ -1183,13 +1189,19 @@ function flipCurveLR(c){
   const m=String(c).match(/^([LR])(\d+)([TFB])?(?:@(\d+))?$/);
   if(!m) return c;
   const mode=m[3]==='F'?'B':m[3]==='B'?'F':(m[3]||'');
-  return (m[1]==='L'?'R':'L')+m[2]+mode+(m[4]?('@'+m[4]):'');
+  /* ★ 45° S 弯（先拐 45° 再回正：±45° 两段弧）反向后仍是【同型】S 弯：
+     原 [θ,-θ] 倒着走是 [-(-θ),-θ]=[θ,-θ]，左右不能翻。
+     单段弧（90/180/T）才需要 L↔R，否则整条反向线的横向偏移会反号。 */
+  const isS=(+m[2]===45 && m[3]!=='T');
+  const lr=isS?m[1]:(m[1]==='L'?'R':'L');
+  return lr+m[2]+mode+(m[4]?('@'+m[4]):'');
 }
 // 把经由链拼成一条"复合线路"（任务地图）。任何不一致都会抛中文错误
 function buildCompositeLine(task){
   const via=(task&&task.via)||[];
   if(!via.length) throw new Error('任务还没有经由，请先在编辑器里添加经由');
   const out=[];
+  const outNodes=[];   /* 节点也要随复合线路带过去（斜左斜右等弯道只有节点上有） */
   let baseKm=0, firstSeg=true;
   for(let i=0;i<via.length;i++){
     const v=via[i];
@@ -1234,37 +1246,96 @@ function buildCompositeLine(task){
     for(let j=1;j<ord.length;j++){ rel+=Math.abs(ord[j].km-prevOrig); rebased.push(rel); prevOrig=ord[j].km; }
     const pushStart = firstSeg?0:1;   // 跳过交界站（取后段同名站，其曲线等属性以后段为准）
     const sng=lineIsSingle(ln), elc=lineIsElec(ln);
+    /* ★ 弯道归属必须按【车站 + 节点】的完整几何点序列算（2026-12-05 丰沙线）。
+       3D buildLineSegments 把 stations+nodes 按里程合并，每个点的 curveAfter
+       描述"本点→下一个几何点"的区间。复合线路反向时，如果只按车站相邻关系
+       取 sNext.curveAfter，节点会把区间切开，弯道就会挂到错误的区间上
+       （邢家堡→雁翅：节点3 的 R45 跑到 邢家堡→节点3 之外，沿河城拿到错的 L90）。
+       这里按原线每个"几何点→下一个几何点"的区间逐条镜像。 */
+    const segLo=Math.min(+ord[0].km,+ord[ord.length-1].km);
+    const segHi=Math.max(+ord[0].km,+ord[ord.length-1].km);
+    const geo=[];
+    for(const st of ln.stations) if(+st.km>=segLo-1e-9&&+st.km<=segHi+1e-9)
+      geo.push({km:+st.km,obj:st,isNode:false});
+    for(const nd of (Array.isArray(ln.nodes)?ln.nodes:[])) if(+nd.km>=segLo-1e-9&&+nd.km<=segHi+1e-9)
+      geo.push({km:+nd.km,obj:nd,isNode:true});
+    geo.sort((p,q)=>p.km-q.km);
+    /* 没有显式 curveAt 时，地图/3D 都按弯型取默认位置；反向镜像必须把这个
+       默认值也算进去（L45T 默认 0.15 → 镜像 0.85），否则同一条曲线在
+       地图和驾驶里落在区间不同位置，整条线都会被平移。 */
+    const curveDefaultAt=(c)=>{
+      const m=String(c||'').match(/^([LR])(\d+)([TFB])?(?:@(\d+))?$/);
+      if(!m) return 0.5;
+      if(m[3]==='F') return 0;
+      if(m[3]==='B') return 1;
+      if(m[3]==='T') return 0.15;
+      return 0.5;
+    };
+    const curveSrc=geo.map(p=>({curve:p.obj.curveAfter||'none',
+      at:(typeof p.obj.curveAt==='number'&&isFinite(p.obj.curveAt))?p.obj.curveAt:undefined}));
+    const assigned=geo.map(()=>({curve:'none',at:undefined}));
+    const travel=(fi<ti)?geo.map((_,i)=>i):geo.map((_,i)=>geo.length-1-i);
+    for(let t=0;t<travel.length-1;t++){
+      const gi=travel[t];
+      if(fi<ti){ assigned[gi]=curveSrc[gi]; }
+      else{
+        /* 反向：本点在原序中的前一个点 gi-1 才是"原线发出该区间"的点；
+           弯道左右镜像，弧在区间内的相对位置也取 1-at。 */
+        const src=curveSrc[gi-1]||{curve:'none',at:undefined};
+        assigned[gi]={curve:flipCurveLR(src.curve),
+          at:1-((typeof src.at==='number')?src.at:curveDefaultAt(src.curve))};
+      }
+    }
+    const curveOf=(obj)=>{
+      for(let i=0;i<geo.length;i++) if(geo[i].obj===obj) return assigned[i];
+      return {curve:'none',at:undefined};
+    };
     for(let j=pushStart;j<ord.length;j++){
       const s=ord[j];
-      const sNext=ord[j+1];
-      // 弯道跟随"发出区间"（out[k].curveAfter 描述 out[k]→out[k+1] 这段）。
-      // 正向（fi<ti）行进与原线同向：out[k]→out[k+1] 即原线 ord[j]→ord[j+1]，取本站 curveAfter；
-      // 反向（fi>ti）行进与原线相反：out[k]→out[k+1] 实为原线 ord[j+1]→ord[j] 的反向，
-      //   故取"下一站(原线出发站) ord[j+1] 的 curveAfter"并左右翻转（L↔R），
-      //   这样弯道随列车反向正确镜像，且半径/长度不变，不再"读不到/错位"。
-      const curve = (fi<ti) ? (s.curveAfter||'none')
-                            : ((sNext) ? flipCurveLR(sNext.curveAfter||'none') : 'none');
-      /* 弯道位置（拖动弯心得到的 0~1）也要跟着透传。
-         反向行进时区间两端互换，位置要镜像成 1-at才对应到同一段铁轨。 */
-      const _atF=(typeof s.curveAt==='number')?s.curveAt:undefined;
-      const _atR=(sNext&&typeof sNext.curveAt==='number')?(1-sNext.curveAt):undefined;
+      const cInfo=curveOf(s);
       out.push({
         name:s.name, km:baseKm+rebased[j],
         cls:s.cls||(s.big?'te':'5'), capHalf:!!s.capHalf,
         terrain:s.terrain||'plain', color:s.color||'green',
-        curveAfter: curve,
-        curveAt: (fi<ti)?_atF:_atR,
+        curveAfter: cInfo.curve,
+        curveAt: cInfo.at,
         spdLim: s.spdLim,   // 本站→下一站区间的自定义限速（透传给复合线路；不填随线路基础限速）
         // 本站自身属性（交界站会被改写成复线） / 本站发出区间所属的属性
         _srcSingle:sng, _srcElec:elc, _outSingle:sng, _outElec:elc
       });
+    }
+    /* ★ 把本线节点按里程映射进复合线路（用户 2026-12-05：
+       地图能画节点弯道，驾驶却变直 —— 根因是复合线路没有 nodes。
+       节点原线里程 okm 落在 ord 哪两站之间，就按 rebased 线性插值。 */
+    const lineNodes=(Array.isArray(ln.nodes)?ln.nodes:[]);
+    const mapOrigKm=(okm)=>{
+      /* ord 已按行进方向排序；找相邻两站夹住 okm */
+      for(let j=0;j<ord.length-1;j++){
+        const ka=+ord[j].km, kb=+ord[j+1].km;
+        const lo=Math.min(ka,kb), hi=Math.max(ka,kb);
+        if(okm>=lo-1e-9 && okm<=hi+1e-9){
+          const f=Math.abs(kb-ka)<1e-9?0:(okm-ka)/(kb-ka);
+          return baseKm+rebased[j]+(rebased[j+1]-rebased[j])*f;
+        }
+      }
+      return null;   // 节点在段外（不在经由区间内）→ 不带入
+    };
+    for(const nd of lineNodes){
+      const nk=mapOrigKm(+nd.km);
+      if(nk===null) continue;
+      /* 节点弯道与车站同规则：按完整几何序列的区间镜像，不能直接用节点自身的
+         原线 curveAfter（那个区间反向后挂在【前一个几何点】上）。 */
+      const cInfo=curveOf(nd);
+      const node={ name:nd.name||'', km:nk, curveAfter:cInfo.curve };
+      if(cInfo.at!==undefined) node.curveAt=cInfo.at;
+      outNodes.push(node);
     }
     baseKm += rebased[rebased.length-1];
     firstSeg=false;
   }
   const nameParts=via.map(v=>(LINES[v.lineId]?LINES[v.lineId].name:v.lineId));
   return { name:nameParts.join(' → '), maxSpeed:(LINES[via[0].lineId]&&LINES[via[0].lineId].maxSpeed)||160,
-           stations:out, _composite:true };
+           stations:out, nodes:outNodes, _composite:true };
 }
 // 不抛异常的版本：用于编辑器预览（返回 {ok, line, error}）
 function tryComposite(task){
@@ -1484,6 +1555,10 @@ function activeSideStation(s){
 //   复线——下行在 LX 腿(sign -1)、上行在 RX 腿(sign +1)，即 sideSignOf(direction)
 function camSidingSign(st){
   if(!st) return 0;
+  /* 单线线路的始末站按【标准复线车站】画（stationLegs 的 forceDouble），
+     站内是两条正线+两侧线；这里若仍按 st._side 走，摄像机会落进两股正线中间
+     （不在任何一股钢轨上）。必须跟左侧腿 sign=-1 一致，摄像机才贴着左股走。 */
+  if(st._singleEndpoint) return -1;
   if(st._single) return st._side;
   return sideSignOf(direction);
 }
@@ -6801,6 +6876,21 @@ function buildViaSegs(task){
   }
   return out;
 }
+/* 复线站两股正线在朝单线区间一侧的【保留权重】：1=两股齐全，0=已收成一股。
+   地图画线（mergeHalfGap）和地图列车股道（mapPlayerPos）必须共用这一条规则，
+   否则列车会在单线区间里还偏在左边一条【根本不存在的】正线上。 */
+function mergeHalfWeight(lay, cum){
+  if(!lay || !lay.single) return 1;
+  const dbl=[];
+  for(const st of (lay.stations||[])) if(!st.single) dbl.push(st.cum);
+  if(!dbl.length) return 0;
+  const first=dbl[0], last=dbl[dbl.length-1];
+  let near=dbl[0], bd=1e9;
+  for(const c of dbl){ const d=Math.abs(cum-c); if(d<bd){ bd=d; near=c; } }
+  if(cum<first-1e-6 || cum>last+1e-6) return 1;
+  const mergeStart=MAP_SIDING_HALF/MAP_WORLD_PER_KM, span=0.6;
+  return bd<=mergeStart?1:(bd>=mergeStart+span?0:1-smoothstep((bd-mergeStart)/span));
+}
 function mapPlayerPos(layout){
   if((appState!=='PLAYING'&&appState!=='PAUSED')||!currentLine||!VIA_SEGS.length) return null;
   const firstKm=(currentLine.stations&&currentLine.stations[0]&&+currentLine.stations[0].km)||0;
@@ -6838,8 +6928,14 @@ function mapPlayerPos(layout){
      （3D 的复合线路已按经由重排、行进恒为正向，那边恒 LX 即可。） */
   const alongFwd=(seg.origTo>=seg.origFrom);   // true = 沿原站序前进
   const leftSign=alongFwd?-1:+1;               // 地图法向 n 的系数 = 行进方向左侧
-  const trk={single:!!lay.single, base:0, side:0, sideSign:0};
-  if(!trk.single) trk.base=leftSign;
+  /* ★ 站点级单/复线判定（用户 2026-12-05）：
+     单线线路的端点站是复线车站（两股正线），列车在那里必须走【行进方向左侧】的正线，
+     与驾驶摄像机 runBaseX=LX 一致。原来用线路级 lay.single 会把端点站列车画在中间(base=0)。 */
+  /* ★ 列车股道必须跟【实际画出来的线】一致（2026-12-05 邢家堡）：
+     单线区间的地图中心线只有一股，列车不能按"最近站是复线端点站"就一直走左线；
+     用 mergeHalfWeight（与 mergeHalfGap 同一规则）让 base 随两正线汇拢同步收拢。 */
+  const doubleW=mergeHalfWeight(lay,cumKm);
+  const trk={single:doubleW<=0.001, base:leftSign*doubleW, side:0, sideSign:0};
   const gst=activeSideStation(trainPos);
   if(gst){
     const frac=clamp(sideOffsetForStation(trainPos,gst)/SIDE_OFF,0,1);
@@ -6925,27 +7021,7 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
   }
   /* 复线车站→单线区间"聚拢"（用户 2026-12-04）：单线线路的始末站是复线车站，
      出站后两股平滑收敛成一股。返回该里程 cum 处的半间距（复线站附近 gapKm/2，站外→0）。 */
-  function mergeHalfGap(lay, cum){
-    if(!lay.single) return gapKm/2;
-    /* 端点站两股正线只在【朝单线区间的一侧】合并（用户 2026-12-05）：
-       站外方向不合并，保持两股。且合并要在【侧线完全汇入正线之后】才开始
-       —— 侧线在 ±MAP_SIDING_HALF(0.9km) 汇入完毕，合并从站区外 0.9km 起、再经 0.6km 收成一股。 */
-    const dbl=[];
-    for(const st of lay.stations) if(!st.single) dbl.push(st.cum);
-    if(!dbl.length) return 0;
-    const first=dbl[0], last=dbl[dbl.length-1];
-    /* ★ 只由【最近的那个复线站】决定该处股道（用户 2026-12-05 修正）：
-       上一版遍历所有站取 min，导致算北京站时远处燕郊的 wi=0 把北京的 wi=1 拉成 0
-       → 站内被画成一条线。现在只看最近站。 */
-    let near=dbl[0], bd=1e9;
-    for(const c of dbl){ const d=Math.abs(cum-c); if(d<bd){ bd=d; near=c; } }
-    /* 站外方向（首站之前、末站之后）不合并，保持两股 */
-    if(cum<first-1e-6 || cum>last+1e-6) return gapKm/2;
-    /* 侧线完全汇入后（0.9km）才开始合并，再经 0.6km 收成一股 */
-    const mergeStart=MAP_SIDING_HALF/MAP_WORLD_PER_KM, span=0.6;
-    const w=bd<=mergeStart?1:(bd>=mergeStart+span?0:1-smoothstep((bd-mergeStart)/span));
-    return gapKm/2*w;
-  }
+  function mergeHalfGap(lay, cum){ return gapKm/2*mergeHalfWeight(lay,cum); }
   function mergeOffsetPts(lay, path, sign){
     const out=[];
     for(let i=0;i<path.length;i++){
