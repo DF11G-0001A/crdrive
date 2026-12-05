@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1203-1900</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1205-1012</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -249,7 +249,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1203-1900</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1205-1012</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -345,8 +345,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
     <button class="btn gray" id="map-undo-btn" disabled>撤销上一步</button>
   </div>
   <div class="btn-row" style="margin-top:8px">
-    <button class="btn" id="map-opt-btn" title="先在地图上点选一个车站，再点这里：让经过这个站的所有线路站台中心完全重合、两侧出站的那一小段直线一律朝正南北/正东西，其他车站不动">线路重合</button>
-    <label class="map-cb" style="margin-left:10px"><input type="checkbox" id="map-curve-edit"> 启用弯道手动编辑</label>
+    <label class="map-cb"><input type="checkbox" id="map-curve-edit"> 启用弯道手动编辑</label>
   </div>
   <div class="panel-sub" id="map-edit-state" style="margin-top:6px;color:#94a3b8">—</div>
 </div>
@@ -356,8 +355,6 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 同名站自动重合，所有线路股道全部保留、交叉并存。地图恒定正北朝上。<br>
 滚轮 / = / - 缩放　按住鼠标拖动　方向键平移（缩放比例不同，拖动的世界速度不同）　驾驶中按 0 打开地图<br>
 勾选「启用弯道手动编辑」后才显示<b style="color:#f87171">红点 = 弯心</b>（90°/180° 圆弧圆心），并<b>放大到 12px/km 以上</b>才出现；
-<b>点一下车站 = 选中该车站</b>（黄圈十字），再点「线路重合」：经过这个站的所有线路，站台中心完全重合，
-两侧出站的那一小段直线一律摆成正南北 / 正东西（道路允许时也可 45°），其余车站一个不动。<br>
 <b>点一下红点 = 选中该区间</b>（变成黄圈），按住拖动仍是改弯道位置（前、中、后任意比例）。不勾选就没有红点、也拖不动弯道。<br>
 拖动只改内存，点「保存弯道」才写入本地；「撤销上一步」最多回退 3 步。驾驶中打开的地图不显示红点、也不能拖动。
 </div>
@@ -477,6 +474,9 @@ Esc 暂停 / 继续
     驾驶中按 0 可在地图视角与驾驶视角之间切换。</div>
 </div>
 <h2>车站（里程 km）</h2>
+<label class="map-cb" style="display:inline-flex;align-items:center;margin-bottom:6px;color:#93c5fd">
+  <input type="checkbox" id="line-edit-nodes" style="margin-right:6px"> 编辑节点（节点只有里程与弯道，不是车站，只用于增加弯道多样性）
+</label>
 <div style="max-height:320px;overflow-y:auto;border:1px solid #334155;border-radius:8px">
 <table id="line-table">
 <thead><tr>
@@ -487,7 +487,7 @@ Esc 暂停 / 继续
 <th style="width:8%">地表色</th>
 <th style="width:19%">到下一站弯道</th>
 <th style="width:9%">区间限速</th>
-<th style="width:8%">插入</th>
+<th style="width:19%">插入</th>
 <th style="width:5%">删</th>
 </tr></thead>
 <tbody></tbody>
@@ -496,6 +496,7 @@ Esc 暂停 / 继续
 <div class="btn-row">
 <button class="btn green" id="new-line-btn">新建线路</button>
 <button class="btn" id="add-station-btn">添加站</button>
+<button class="btn" id="add-node-btn" style="display:none;background:rgba(56,189,248,0.22);border-color:#38bdf8">添加节点</button>
 <button class="btn" id="line-km-fix-btn" title="首站里程平移到 0，其余各站加同一数值，站间距不变">校对里程</button>
 <button class="btn red" id="del-line-btn">删除此线路</button>
 </div>
@@ -759,6 +760,12 @@ function mergeLineWithDefault(def, usr){
   }
   return out;
 }
+/* 节点重新编号：按创建顺序（数组顺序）命名为 节点1/节点2/…，保证名称唯一。
+   改名只在内部 name 字段，节点仍不带任何车站属性，也不会进 STATION_DEFS。 */
+function renumberNodes(line){
+  if(!line||!Array.isArray(line.nodes)) return;
+  line.nodes.forEach((nd,i)=>{ nd.name='节点'+(i+1); });
+}
 function loadLines() {
   try {
     const raw = localStorage.getItem(LINE_STORE_KEY);
@@ -783,6 +790,10 @@ function loadLines() {
     if(ln){
       if(ln.trackType===undefined) ln.trackType='double';
       if(ln.electrified===undefined) ln.electrified=true;
+      /* 节点：只有里程与弯道的几何点，不是车站。旧线路没有就补空。 */
+      if(!Array.isArray(ln.nodes)) ln.nodes=[];
+      /* 节点名称按【创建顺序】编号，重编号以防存档里重复/断号 */
+      ln.nodes.forEach((nd,i)=>{ nd.name='节点'+(i+1); });
     }
     if(ln&&Array.isArray(ln.stations)){
       for(let si=0;si<ln.stations.length;si++){
@@ -847,29 +858,50 @@ function buildLineSegments(line){
   SEGMENTS.length=0;STATION_DEFS.length=0;
   clInvalidate();          /* 中心线插值缓存必须随区段重建而失效 */
   _cumS=0;_curX=0;_curZ=0;_curH=0;
-  const pts=line.stations||[];
+  /* 几何点序列 = 车站 + 节点，按里程升序。
+     节点只是里程上的曲线控制点（带 curveAfter），用来把区间切成多段弯道、
+     增加弯道多样性；它【不进 STATION_DEFS】，因此不参与任何车站功能
+     （下一目标、调度、布景、停站、站台、站牌统统不涉及）。 */
+  const stations=line.stations||[];
+  const nodes=Array.isArray(line.nodes)?line.nodes:[];
+  const pts=stations.map(st=>({ km:st.km, st:st, node:null }))
+    .concat(nodes.map(nd=>({ km:nd.km, st:null, node:nd })))
+    .sort((a,b)=>a.km-b.km);
   const lineSingle=lineIsSingle(line), lineElec=lineIsElec(line);
+  var _firstSt=stations[0], _lastSt=stations[stations.length-1];
+  /* 单线铁路始站/终站复线化：始站终站画成复线车站（两股正线+两侧站台），中间单线。
+     列车进站走左股 LX（runBaseX 恒返回 LX）。 */
   if(pts.length<2){TRACK_END=0;return;}
   for(let i=0;i<pts.length;i++){
-    const st=pts[i];
-    _addStraight(SEG_HALF);
+    const pt=pts[i], st=pt.node||pt.st, isNode=!!pt.node;
+    /* 节点不占长度：节点只是弯道控制点，前后不铺 SEG_HALF，
+       否则节点处那段 360 单位直线不能调弯道（用户 2026-12-04） */
+    const halfStraight = isNode ? 0 : SEG_HALF;
+    _addStraight(halfStraight);
     const center=_cumS;
-    _addStraight(SEG_HALF);
-    const sd=stationSideOf(st,i);
+    _addStraight(halfStraight);
+    const sd=isNode?0:stationSideOf(st,i);
     const sng=(st._srcSingle!==undefined)?st._srcSingle:lineSingle;
     const elc=(st._srcElec  !==undefined)?st._srcElec  :lineElec;
-    STATION_DEFS.push({
-      name:st.name,center,big:isTe(st),cls:clsOf(st),km:st.km,capHalf:!!st.capHalf,
-      _single:sng,_elec:elc,                       // 本站的线路属性（交界站会被改成复线）
-      _outSingle:(st._outSingle!==undefined)?st._outSingle:sng,
-      _outElec:(st._outElec!==undefined)?st._outElec:elc,
-      _side:sd,                                    // 单线：站房/站台/侧线在这一侧
-      houseSide:sd,
-      houseW:6+Math.random()*4,houseD:10+Math.random()*6,houseH:4+Math.random()*2.5
-    });
+    if(!isNode){
+      STATION_DEFS.push({
+        name:st.name,center,big:isTe(st),cls:clsOf(st),km:st.km,capHalf:!!st.capHalf,
+        /* 复合线路无 line.trackType，单线属性在每站 _srcSingle 上（见 buildCompositeLine）。
+           始站/终站所属线路段是单线时，本站画成复线车站。 */
+        _singleEndpoint: (st===_firstSt || st===_lastSt) &&
+                          !!((st._srcSingle!==undefined)?st._srcSingle:lineSingle),
+        _single:sng,_elec:elc,                     // 本站的线路属性（交界站会被改成复线）
+        _outSingle:(st._outSingle!==undefined)?st._outSingle:sng,
+        _outElec:(st._outElec!==undefined)?st._outElec:elc,
+        _side:sd,                                  // 单线：站房/站台/侧线在这一侧
+        houseSide:sd,
+        houseW:6+Math.random()*4,houseD:10+Math.random()*6,houseH:4+Math.random()*2.5
+      });
+    }
     if(i<pts.length-1){
       const physDist=(pts[i+1].km-st.km)*200;
-      let avail=physDist-2*SEG_HALF;
+      const cutA=isNode?0:SEG_HALF, cutB=pts[i+1].node?0:SEG_HALF;
+      let avail=physDist-cutA-cutB;
       if(avail<100)avail=100;
       let curve=st.curveAfter||'none';
       let curveRadius=CURVE_R;
@@ -1376,6 +1408,27 @@ let gameTimeMin=0;
 const keys={accel:false,brake:false};
 let currentStations=[];
 let editingLineKey=null;
+/* 节点编辑草稿：勾选「编辑节点」时才显示，编辑期只改草稿；
+   取消勾选草稿仍保留；点「保存」才写回线路并保存；未保存直接退出则丢弃。 */
+let NODE_EDIT_ON=false;
+let NODE_DRAFT={key:null, nodes:[]};
+/* 草稿按线路缓存：在多条线路间切换、或取消勾选时，各自的节点草稿都保留，
+   直到「保存线路」落地、或「未保存直接退出线路编辑」时统一清空。 */
+let NODE_DRAFT_CACHE={};
+function nodeDraftInit(line){
+  if(!editingLineKey) return;
+  if(!NODE_DRAFT_CACHE[editingLineKey]){
+    NODE_DRAFT_CACHE[editingLineKey]=(Array.isArray(line&&line.nodes)?line.nodes:[]).map(n=>Object.assign({},n));
+  }
+  NODE_DRAFT={ key:editingLineKey, nodes:NODE_DRAFT_CACHE[editingLineKey] };
+  renumberNodes({nodes:NODE_DRAFT.nodes});
+}
+function nodeDraftSaveToLine(line){
+  if(!line||!editingLineKey) return;
+  line.nodes=NODE_DRAFT.nodes.map(n=>Object.assign({},n));
+  renumberNodes(line);
+  NODE_DRAFT_CACHE[editingLineKey]=line.nodes.map(n=>Object.assign({},n));
+}
 let editingTaskKey=null;
 // 主页选择状态
 let selLineKey=null;    // 当前线路
@@ -3043,7 +3096,9 @@ function stationLegs(st){
      JUNCTIONS 由 buildLineSegments 按相邻 INTERVALS 属性变化生成。 */
   const isJunction=!!st && st.center!==undefined &&
     JUNCTIONS.some(j=>Math.abs(j.center-st.center)<1);
-  const isSingle=!isJunction && st && (st._single||
+  /* 单线线路的始站/终站强制按复线车站画（两股正线+两侧站台）。 */
+  var forceDouble=!!(st&&st._singleEndpoint);
+  const isSingle=!isJunction && !forceDouble && st && (st._single||
     (st.center!==undefined&&INTERVALS.length&&worldIsSingleAt(st.center)));
   if(isSingle)return [{baseX:runBaseX(st.center!==undefined?st.center:trainPos),sign:sd}];
   return [{baseX:LX,sign:-1},{baseX:RX,sign:+1}];
@@ -4988,7 +5043,8 @@ function restoreSnapshot(sv){
   direction=sv.direction||task.direction||'down';
   currentStations=sv.stations.map(s=>{
     const def=STATION_DEFS.find(d=>d.name===s.name);
-    return Object.assign({},s,{center:def?def.center:s.center});
+    return Object.assign({},s,{center:def?def.center:s.center,
+      _singleEndpoint:def?!!def._singleEndpoint:!!s._singleEndpoint});
   });
   trainPos=sv.trainPos; speed=sv.speed||0; throttle=0;
   gameTimeMin=sv.gameTimeMin; score=sv.score||0; elapsed=sv.elapsed||0;
@@ -5093,7 +5149,7 @@ function startGame(){
       selected:true,stop:!!e.stop,techStop:!!e.techStop,
       arr:e.arr,dep:e.dep,track:e.track||1,
       _cmdSent:false,
-      _single:def._single,_side:def._side,
+      _single:def._single,_side:def._side,_singleEndpoint:!!def._singleEndpoint,
       houseSide:def.houseSide,houseW:def.houseW,
       houseD:def.houseD,houseH:def.houseH
     };
@@ -5468,7 +5524,11 @@ function openLineEditor(preferKey){
   // 2. 绑定切换事件
   sel.onchange = (e) => {
     editingLineKey = e.target.value;
+    NODE_EDIT_ON=false;
+    const nec0=document.getElementById('line-edit-nodes'); if(nec0)nec0.checked=false;
+    const an0=document.getElementById('add-node-btn'); if(an0)an0.style.display='none';
     const line = LINES[editingLineKey];
+    nodeDraftInit(line);
     document.getElementById('line-name').value = line.name;
     document.getElementById('line-maxspeed').value = line.maxSpeed || 160;
     setLineModeSel(line);
@@ -5476,8 +5536,19 @@ function openLineEditor(preferKey){
     renderLineTable(line);
   };
   
+  // 2b. 「编辑节点」勾选框：只切换显示，草稿不动
+  const nec=document.getElementById('line-edit-nodes');
+  if(nec){
+    nec.checked=!!NODE_EDIT_ON;
+    nec.onchange=()=>{
+      NODE_EDIT_ON=!!nec.checked;
+      const an=document.getElementById('add-node-btn'); if(an) an.style.display=NODE_EDIT_ON?'':'none';
+      renderLineTable(LINES[editingLineKey]);
+    };
+  }
   // 3. 渲染当前选中的线路
   const line=LINES[editingLineKey];
+  nodeDraftInit(line);
   document.getElementById('line-name').value=line.name;
   document.getElementById('line-maxspeed').value=line.maxSpeed||160;
   setLineModeSel(line);
@@ -5492,81 +5563,116 @@ function openLineEditor(preferKey){
 function renderLineTable(line){
   const tbody=document.querySelector('#line-table tbody');
   tbody.innerHTML='';
-  line.stations.forEach((st,i)=>{
+  /* 混排：车站 +（勾选中时）节点，按里程 km 升序。
+     节点只是里程上的弯道控制点，不是车站 —— 所有车站属性列对节点显示「—」，
+     也不写进 line.stations，驾驶时完全不参与车站功能。 */
+  const rows=[];
+  line.stations.forEach((st,i)=>rows.push({kind:'st', km:+st.km||0, data:st, idx:i}));
+  if(NODE_EDIT_ON){
+    NODE_DRAFT.nodes.forEach((nd,i)=>rows.push({kind:'node', km:+nd.km||0, data:nd, idx:i}));
+  }
+  rows.sort((a,b)=>a.km-b.km);
+  const curveOpts=cur=>{
+    let o=CURVE_OPTIONS.map(x=>`<option value="${x.v}" ${cur===x.v?'selected':''}>${x.t}</option>`).join('');
+    if(!CURVE_OPTIONS.some(x=>x.v===cur)) o+=`<option value="${cur}" selected>自定义 ${cur}</option>`;
+    return o;
+  };
+  rows.forEach((r,ri)=>{
+    const isNode=r.kind==='node';
+    const d=r.data, idx=r.idx;
     const tr=document.createElement('tr');
-    const cur=st.curveAfter||'none';
-    let opts=CURVE_OPTIONS.map(o=>
-      `<option value="${o.v}" ${cur===o.v?'selected':''}>${o.t}</option>`
-    ).join('');
-    // 导入的线路可能带编辑器里没有的弯道参数（比如 L90@300），补一个选项让下拉框显示正确
-    if(!CURVE_OPTIONS.some(o=>o.v===cur)){
-      opts += `<option value="${cur}" selected>自定义 ${cur}</option>`;
-    }
+    if(isNode) tr.style.background='rgba(56,189,248,0.10)';   // 节点行淡蓝底，和车站区分
+    const nameCell=isNode
+      ? '<input type="text" value="'+esc(d.name||('节点'+(idx+1)))+'" disabled title="节点名由创建顺序自动生成，不可改">'
+      : '<input type="text" data-k="st" data-i="'+idx+'" data-f="name" value="'+esc(d.name)+'">';
+    const kmCell='<input type="number" data-k="'+r.kind+'" data-i="'+idx+'" data-f="km" value="'+d.km+'" min="0" step="1">';
+    const midCell=isNode?'<span style="color:#64748b">—</span>':
+      '<select data-k="st" data-i="'+idx+'" data-f="cls" style="width:100%;padding:3px">'+
+        STATION_CLASSES.map(c=>{const cur=(d.cls||(d.big?'te':'5'))+(d.capHalf?'h':'');return '<option value="'+c+'" '+(cur===c?'selected':'')+'>'+CLASS_LABELS[c]+'</option>';}).join('')+
+      '</select>';
+    const terrainCell=isNode?'<span style="color:#64748b">—</span>':
+      '<select data-k="st" data-i="'+idx+'" data-f="terrain" style="width:100%;padding:3px">'+
+        '<option value="plain" '+((d.terrain||'plain')==='plain'?'selected':'')+'>平原</option>'+
+        '<option value="mountain" '+((d.terrain||'mountain')==='mountain'?'selected':'')+'>山地</option>'+
+      '</select>';
+    const colorCell=isNode?'<span style="color:#64748b">—</span>':
+      '<select data-k="st" data-i="'+idx+'" data-f="color" style="width:100%;padding:3px">'+
+        '<option value="green" '+((d.color||'green')==='green'?'selected':'')+'>绿色</option>'+
+        '<option value="yellow" '+((d.color||'yellow')==='yellow'?'selected':'')+'>土黄</option>'+
+      '</select>';
+    const curveCell='<select data-k="'+r.kind+'" data-i="'+idx+'" data-f="curveAfter">'+curveOpts(d.curveAfter||'none')+'</select>';
+    const spdCell=isNode?'<span style="color:#64748b">—</span>':
+      '<input type="number" data-k="st" data-i="'+idx+'" data-f="spdLim" value="'+(d.spdLim!=null?d.spdLim:'')+'" min="0" step="1" placeholder="随线路" style="width:100%;padding:3px">';
     tr.innerHTML=
-      '<td><input type="text" data-i="'+i+'" data-f="name" value="'+st.name+'"></td>'+
-      '<td><input type="number" data-i="'+i+'" data-f="km" value="'+st.km+'" min="0" step="1"></td>'+
-      '<td><select data-i="'+i+'" data-f="cls" style="width:100%;padding:3px">'+
-        STATION_CLASSES.map(c=>{const cur=(st.cls||(st.big?'te':'5'))+(st.capHalf?'h':'');return '<option value="'+c+'" '+(cur===c?'selected':'')+'>'+CLASS_LABELS[c]+'</option>';}).join('')+
-      '</select></td>'+
-      '<td><select data-i="'+i+'" data-f="terrain" style="width:100%;padding:3px">'+
-        '<option value="plain" '+((st.terrain||'plain')==='plain'?'selected':'')+'>平原</option>'+
-        '<option value="mountain" '+((st.terrain||'plain')==='mountain'?'selected':'')+'>山地</option>'+
-      '</select></td>'+
-      '<td><select data-i="'+i+'" data-f="color" style="width:100%;padding:3px">'+
-        '<option value="green" '+((st.color||'green')==='green'?'selected':'')+'>绿色</option>'+
-        '<option value="yellow" '+((st.color||'green')==='yellow'?'selected':'')+'>土黄</option>'+
-      '</select></td>'+
-      '<td><select data-i="'+i+'" data-f="curveAfter">'+opts+'</select></td>'+
-      '<td><input type="number" data-i="'+i+'" data-f="spdLim" value="'+(st.spdLim!=null?st.spdLim:'')+'" min="0" step="1" placeholder="随线路" style="width:100%;padding:3px"></td>'+
+      '<td>'+nameCell+'</td><td>'+kmCell+'</td><td>'+midCell+'</td><td>'+terrainCell+'</td><td>'+colorCell+'</td>'+
+      '<td>'+curveCell+'</td><td>'+spdCell+'</td>'+
       '<td style="text-align:center;white-space:nowrap">'+
-        '<button class="btn ibtn" data-ins="'+i+':before" title="在本站前插入车站">前+</button> '+
-        '<button class="btn ibtn" data-ins="'+i+':after" title="在本站后插入车站">后+</button>'+
+        '<button class="btn ibtn" data-ins="'+r.kind+':'+idx+':before" title="在前方插入">前+</button> '+
+        '<button class="btn ibtn" data-ins="'+r.kind+':'+idx+':after" title="在后方插入">后+</button>'+
+        '<button class="btn ibtn" data-addnode="'+ri+'" title="在本行与下一行之间插入节点" style="color:#0ea5e9">＋节点</button>'+
       '</td>'+
-      '<td style="text-align:center"><button class="btn red" style="padding:3px 6px;font-size:11px;width:auto" data-del="'+i+'">×</button></td>';
+      '<td style="text-align:center"><button class="btn red" style="padding:3px 6px;font-size:11px;width:auto" data-del="'+r.kind+':'+idx+'" title="删除">×</button></td>';
     tbody.appendChild(tr);
   });
+  /* 编辑器事件：车站字段写 line.stations，节点字段写 NODE_DRAFT.nodes */
   tbody.querySelectorAll('input,select').forEach(inp=>{
     inp.addEventListener('change',e=>{
-      const i=+e.target.dataset.i;
-      const f=e.target.dataset.f;
-      const line=LINES[editingLineKey];
-      if(f==='cls'){
+      if(e.target.disabled) return;
+      const k=e.target.dataset.k, i=+e.target.dataset.i, f=e.target.dataset.f;
+      const obj=k==='node'?NODE_DRAFT.nodes[i]:LINES[editingLineKey].stations[i];
+      if(!obj) return;
+      if(f==='cls'&&k==='st'){
         let v=e.target.value, half=false;
         if(v.endsWith('h')){ half=true; v=v.slice(0,-1); }
-        line.stations[i].cls=v;
-        if(half) line.stations[i].capHalf=true; else delete line.stations[i].capHalf;
+        obj.cls=v;
+        if(half) obj.capHalf=true; else delete obj.capHalf;
       }
-      else if(f==='km')line.stations[i].km=+e.target.value||0;
-      else if(f==='spdLim')line.stations[i].spdLim = (e.target.value!=='') ? (+e.target.value) : undefined;
-      else if(f==='curveAfter'){
-        line.stations[i].curveAfter=e.target.value;
-        // 这里改了弯道类型/位置后缀，就作废地图上拖出来的连续位置
-        delete line.stations[i].curveAt;
-      }
-      else line.stations[i][f]=e.target.value;
+      else if(f==='km') obj.km=+e.target.value||0;
+      else if(f==='spdLim') obj.spdLim=(e.target.value!=='')?(+e.target.value):undefined;
+      else if(f==='curveAfter'){ obj.curveAfter=e.target.value; delete obj.curveAt; }
+      else obj[f]=e.target.value;
     });
   });
   tbody.querySelectorAll('button[data-del]').forEach(btn=>{
-    btn.addEventListener('click',e=>{
-      const i=+e.target.dataset.del;
-      LINES[editingLineKey].stations.splice(i,1);
+    btn.addEventListener('click',()=>{
+      const p=String(btn.dataset.del).split(':');
+      if(p[0]==='node'){ NODE_DRAFT.nodes.splice(+p[1],1); renumberNodes({nodes:NODE_DRAFT.nodes}); }
+      else LINES[editingLineKey].stations.splice(+p[1],1);
       renderLineTable(LINES[editingLineKey]);
     });
   });
-  // 任意车站的前 / 后插入新站：里程自动取相邻两站中点（边界 ±5 km）
+  /* 任意行与下一行之间插入节点（行按里程混排 → 覆盖任意站间区间） */
+  tbody.querySelectorAll('button[data-addnode]').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      const ri=+btn.dataset.addnode, cur=rows[ri], nxt=rows[ri+1];
+      let km;
+      if(cur&&nxt) km=(+cur.km + +nxt.km)/2;
+      else if(cur) km=+cur.km+5;
+      else if(nxt) km=+nxt.km-5;
+      else km=0;
+      NODE_DRAFT.nodes.push({km:km, curveAfter:'none'});
+      renumberNodes({nodes:NODE_DRAFT.nodes});
+      renderLineTable(LINES[editingLineKey]);
+    });
+  });
+  /* 前/后插入：节点只能插节点，车站只能插车站；里程取同类中相邻两站中点 */
   tbody.querySelectorAll('button[data-ins]').forEach(btn=>{
     btn.addEventListener('click',()=>{
-      const line=LINES[editingLineKey]; if(!line)return;
-      const p=String(btn.dataset.ins).split(':');
-      const i=+p[0], pos=(p[1]==='after')?i+1:i;
-      const sts=line.stations, prev=sts[pos-1], next=sts[pos];
+      const p=String(btn.dataset.ins).split(':'), kind=p[0], i=+p[1], pos=(p[2]==='after')?i+1:i;
+      const arr=(kind==='node')?NODE_DRAFT.nodes:LINES[editingLineKey].stations;
+      const prev=arr[pos-1], next=arr[pos];
       let km;
       if(prev&&next) km=(+prev.km + +next.km)/2;
       else if(prev) km=+prev.km+5;
-      else if(next) km=+next.km-5;   // 首站前插：允许负里程，保证严格递增（不可夹到 0 造成重复）
+      else if(next) km=+next.km-5;
       else km=0;
-      sts.splice(pos,0,{name:'新站',km:km,cls:'5',terrain:'plain',color:'green',curveAfter:'none'});
-      renderLineTable(line);
+      if(kind==='node'){
+        arr.splice(pos,0,{km:km, curveAfter:'none'});
+        renumberNodes({nodes:arr});
+      }else{
+        arr.splice(pos,0,{name:'新站',km:km,cls:'5',terrain:'plain',color:'green',curveAfter:'none'});
+      }
+      renderLineTable(LINES[editingLineKey]);
     });
   });
 }
@@ -5607,6 +5713,21 @@ document.getElementById('add-station-btn').addEventListener('click',()=>{
   renderLineTable(line);
 });
 
+
+/* 添加节点：往草稿末尾加一个节点，里程取最后一站之后 5 km（可在表格里改）。
+   只有勾选「编辑节点」时按钮才显示；节点不带任何车站属性。 */
+document.getElementById('add-node-btn').addEventListener('click',()=>{
+  const line=LINES[editingLineKey]; if(!line)return;
+  const sts=line.stations||[];
+  let km=sts.length?(Math.max.apply(null,sts.map(s=>+s.km||0))+5):0;
+  if(NODE_DRAFT.nodes.length){
+    const lastN=NODE_DRAFT.nodes[NODE_DRAFT.nodes.length-1];
+    km=Math.max(km,(+lastN.km||0)+2);
+  }
+  NODE_DRAFT.nodes.push({km:km, curveAfter:'none'});
+  renumberNodes({nodes:NODE_DRAFT.nodes});
+  renderLineTable(line);
+});
 document.getElementById('del-line-btn').addEventListener('click',()=>{
   const keys=Object.keys(LINES);
   if(keys.length<=1){alert('至少保留一条线路');return;}
@@ -5624,6 +5745,8 @@ document.getElementById('del-line-btn').addEventListener('click',()=>{
 });
 
 document.getElementById('line-back-btn').addEventListener('click',()=>{
+  /* 未保存直接退出：丢弃节点草稿（不写回 line.nodes、不 saveLines） */
+  NODE_DRAFT={key:null,nodes:[]}; NODE_DRAFT_CACHE={}; NODE_EDIT_ON=false;
   currentLine=null;
   backToPage('lines');
 });
@@ -5642,8 +5765,10 @@ document.getElementById('line-save-btn').addEventListener('click',()=>{
       alert(`第 ${i+1} 站的里程必须大于前一站`);return;
     }
   }
+  nodeDraftSaveToLine(line);
   saveLines();
   alert('已保存');
+  NODE_DRAFT={key:null,nodes:[]}; NODE_DRAFT_CACHE={}; NODE_EDIT_ON=false;
   currentLine=null;
   backToPage('lines');
 });
@@ -5660,8 +5785,10 @@ document.getElementById('line-saveas-btn').addEventListener('click',()=>{
     trackType:lm.trackType,
     electrified:lm.electrified,
     map:clone(line.map||{enabled:false,name:MAP_DEFAULT_NAME,dir:'E'}),
-    stations:JSON.parse(JSON.stringify(line.stations))
+    stations:JSON.parse(JSON.stringify(line.stations)),
+    nodes:NODE_DRAFT.nodes.map(n=>Object.assign({},n))
   };
+  renumberNodes(LINES[newKey]);
   saveLines();
   openLineEditor(newKey);
 });
@@ -5822,11 +5949,11 @@ function exportLine(key){
   const text = packText('line', {
     line: { name:line.name, maxSpeed:line.maxSpeed||160,
             trackType:line.trackType||'double', electrified:line.electrified!==false,
-            stations:clone(line.stations), map:clone(line.map||null) }
+            stations:clone(line.stations), nodes:clone(line.nodes||[]), map:clone(line.map||null) }
   });
   const fn = safeFileName('线路-'+line.name)+'.txt';
   if(downloadText(fn,text)){
-    alert('已导出线路：'+fn+'\n\n含 '+line.stations.length+' 座车站及弯道设置，可在另一台设备导入。');
+    alert('已导出线路：'+fn+'\n\n含 '+line.stations.length+' 座车站、'+((line.nodes||[]).length)+' 个节点及弯道设置，可在另一台设备导入。');
     return fn;
   }
   alert('导出失败：浏览器不允许下载，请换个浏览器试试');
@@ -5843,7 +5970,7 @@ function exportTask(key){
     const ln = LINES[id];
     if(ln) linesObj[id] = { name:ln.name, maxSpeed:ln.maxSpeed||160,
                             trackType:ln.trackType||'double', electrified:ln.electrified!==false,
-                            stations:clone(ln.stations), map:clone(ln.map||null) };
+                            stations:clone(ln.stations), nodes:clone(ln.nodes||[]), map:clone(ln.map||null) };
   }
   if(Object.keys(linesObj).length===0){
     alert('这个任务还没有可用的线路，导不出来'); return null;
@@ -5942,9 +6069,11 @@ function putLine(lineObj){
   if(!key){
     key = uniqKey('line', k=>!!LINES[k]);
     LINES[key] = { name:name, maxSpeed:lineObj.maxSpeed||160, stations:lineObj.stations,
+                   nodes:Array.isArray(lineObj.nodes)?lineObj.nodes:[],
                    trackType:lineObj.trackType||'double', electrified:lineObj.electrified!==false,
                    map: lineObj.map ? clone(lineObj.map)
                                    : {enabled:false,name:MAP_DEFAULT_NAME,dir:'E'} };
+    renumberNodes(LINES[key]);
     return { key:key, msg:'线路「'+name+'」已新建' };
   }
   const cur = LINES[key];
@@ -5955,9 +6084,11 @@ function putLine(lineObj){
     '确定 = 用导入的覆盖\n取消 = 保留本地线路');
   if(ok){
     LINES[key] = { name:name, maxSpeed:lineObj.maxSpeed||160, stations:lineObj.stations,
+                   nodes:Array.isArray(lineObj.nodes)?lineObj.nodes:[],
                    trackType:lineObj.trackType||'double', electrified:lineObj.electrified!==false,
                    map: lineObj.map ? clone(lineObj.map)
                                    : {enabled:false,name:MAP_DEFAULT_NAME,dir:'E'} };
+    renumberNodes(LINES[key]);
     return { key:key, msg:'线路「'+name+'」已覆盖' };
   }
   return { key:key, msg:'保留本地线路「'+name+'」' };
@@ -6295,7 +6426,15 @@ function sidingLegsOf(st,single){
      仅当 弧长 radius*θ < 区间可用长度*0.9 时弯道生效，否则该区间仍是直线。
    返回 path（含累计里程 cum，世界单位）与 stations（含站中心 cum 与 heading）。 */
 function buildMapLineGeom(line){
-  const pts=(line&&line.stations)||[];
+  /* ★ 节点纳入地图几何：和 3D buildLineSegments 一致，按里程把车站+节点合并。
+     否则地图仍按"前车站→下一车站"整段用前车站的 curveAfter 画弯，
+     节点自己的弯道被前车站弯道覆盖（用户 2026-12-04 报的 bug）。
+     节点只参与几何与弯心，不进 stations[]（不显站名/不参与选站）。 */
+  const _sts=(line&&line.stations)||[];
+  const _nds=(Array.isArray(line&&line.nodes)?line.nodes:[]);
+  const pts=_sts.map(st=>({km:st.km, st:st, node:null, si:_sts.indexOf(st), ni:-1}))
+    .concat(_nds.map((nd,i)=>({km:nd.km, st:nd, node:nd, si:-1, ni:i})))
+    .sort((a,b)=>a.km-b.km);
   const path=[], stations=[], curves=[];
   let x=0,z=0,h=0,cum=0;
   const push=()=>path.push({x:x,y:z,cum:cum});
@@ -6323,15 +6462,22 @@ function buildMapLineGeom(line){
   }
   const single=lineIsSingle(line);
   for(let i=0;i<pts.length;i++){
-    const st=pts[i];
-    straight(MAP_SEG_HALF);
-    stations.push({ name:String(st.name||'').trim(), km:+st.km||0, cls:st.cls||'5',
-                    cum:cum, x:x, y:z, h:h,
-                    side:stationSideOf(st,i), single:single });
-    straight(MAP_SEG_HALF);
+    const pt=pts[i], st=pt.node||pt.st, isNode=!!pt.node;
+    const halfStraight = isNode ? 0 : MAP_SEG_HALF;
+    straight(halfStraight);
+    if(!isNode){
+      stations.push({ name:String(st.name||'').trim(), km:+st.km||0, cls:st.cls||'5',
+                      cum:cum, x:x, y:z, h:h,
+                      side:stationSideOf(st,i),
+                      /* 单线线路始末站复线化：首尾站画成复线车站（4股道+双侧站台），
+                         中间站仍是单线。与 3D stationLegs 的 _singleEndpoint 规则一致。 */
+                      single: single && i!==0 && i!==pts.length-1 });
+    }
+    straight(halfStraight);
     if(i<pts.length-1){
       const phys=(+pts[i+1].km - +st.km)*MAP_WORLD_PER_KM;
-      let avail=phys-2*MAP_SEG_HALF;
+      const cutA=isNode?0:MAP_SEG_HALF, cutB=pts[i+1].node?0:MAP_SEG_HALF;
+      let avail=phys-cutA-cutB;
       if(avail<100)avail=100;
       let curve=st.curveAfter||'none', radius=MAP_CURVE_R;
       const cm=String(curve).match(/^([LR])(\d+)([TFB])?(?:@(\d+))?$/);
@@ -6356,7 +6502,7 @@ function buildMapLineGeom(line){
       /* 登记一个可拖弯心：which 用来说明写回 curveAt 还是 curveAt2；
          axisLen = frac 变化 1 对应的轴向长度（拖动时按投影增量换算）。 */
       const addHandle=(kind,which,frac,axisLen,cx,cz)=>{
-        curves.push({ st:i, name:String(st.name||'').trim(), kind:kind,
+        curves.push({ st:isNode?-1:pt.si, ni:isNode?pt.ni:-1, name:String(st.name||'').trim(), kind:kind,
                       which:which, frac:frac, axisLen:axisLen, radius:radius,
                       x0:bx, y0:bz, dx:Math.sin(bh), dy:Math.cos(bh),
                       cx:cx, cy:cz, cum:bcum });
@@ -6576,7 +6722,7 @@ function buildMapLayout(mapName, forceKeys, firstKey){
       let dx=qc.rot.x*d0.x-qc.rot.y*d0.y, dy=qc.rot.y*d0.x+qc.rot.x*d0.y;
       const L=Math.hypot(dx,dy)||1;                // 单位向量被仿射缩放后的模 = |M|
       const ax=dx/L, ay=dy/L;
-      return { st:cv.st, name:cv.name, kind:cv.kind, which:cv.which||'a',
+      return { st:cv.st, ni:(cv.ni!=null?cv.ni:-1), name:cv.name, kind:cv.kind, which:cv.which||'a',
                frac:cv.frac, axisLen:cv.axisLen*K*L,
                u:(qc.x-q0.x)*ax+(qc.y-q0.y)*ay,     // 弯心在拖动轴上的投影
                radius:cv.radius*K*L, r0:cv.radius,
@@ -6608,7 +6754,7 @@ const CURVE_EDIT_ZOOM=12;   // 放大到 12 px/km 以上才显示/可拖弯心�
 let MAP_CURVE_EDIT=(function(){ try{ return localStorage.getItem('jjsim_curve_edit')==='1'; }catch(e){ return false; } })();
 /* 当前选中的弯道（点红点选中，点空白处取消）：{key:线路, st:区间起点序号} */
 let MAP_SEL_CV=null;
-/* 当前选中的车站（点站名/站点附近选中）：「线路重合」作用在它身上 */
+/* 当前选中的车站（点站名/站点附近选中）：「地图选站」作用在它身上 */
 let MAP_SEL_ST=null;
 let MAP_CURVE_DRAG=null;
 const MAP_UNDO=[];
@@ -6777,6 +6923,40 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
     }
     return out;
   }
+  /* 复线车站→单线区间"聚拢"（用户 2026-12-04）：单线线路的始末站是复线车站，
+     出站后两股平滑收敛成一股。返回该里程 cum 处的半间距（复线站附近 gapKm/2，站外→0）。 */
+  function mergeHalfGap(lay, cum){
+    if(!lay.single) return gapKm/2;
+    /* 端点站两股正线只在【朝单线区间的一侧】合并（用户 2026-12-05）：
+       站外方向不合并，保持两股。且合并要在【侧线完全汇入正线之后】才开始
+       —— 侧线在 ±MAP_SIDING_HALF(0.9km) 汇入完毕，合并从站区外 0.9km 起、再经 0.6km 收成一股。 */
+    const dbl=[];
+    for(const st of lay.stations) if(!st.single) dbl.push(st.cum);
+    if(!dbl.length) return 0;
+    const first=dbl[0], last=dbl[dbl.length-1];
+    /* ★ 只由【最近的那个复线站】决定该处股道（用户 2026-12-05 修正）：
+       上一版遍历所有站取 min，导致算北京站时远处燕郊的 wi=0 把北京的 wi=1 拉成 0
+       → 站内被画成一条线。现在只看最近站。 */
+    let near=dbl[0], bd=1e9;
+    for(const c of dbl){ const d=Math.abs(cum-c); if(d<bd){ bd=d; near=c; } }
+    /* 站外方向（首站之前、末站之后）不合并，保持两股 */
+    if(cum<first-1e-6 || cum>last+1e-6) return gapKm/2;
+    /* 侧线完全汇入后（0.9km）才开始合并，再经 0.6km 收成一股 */
+    const mergeStart=MAP_SIDING_HALF/MAP_WORLD_PER_KM, span=0.6;
+    const w=bd<=mergeStart?1:(bd>=mergeStart+span?0:1-smoothstep((bd-mergeStart)/span));
+    return gapKm/2*w;
+  }
+  function mergeOffsetPts(lay, path, sign){
+    const out=[];
+    for(let i=0;i<path.length;i++){
+      const a=path[Math.max(0,i-1)], b=path[Math.min(path.length-1,i+1)];
+      let dx=b.x-a.x, dy=b.y-a.y;
+      const L=Math.hypot(dx,dy)||1; dx/=L; dy/=L;
+      const off=sign*mergeHalfGap(lay,path[i].cum||0);
+      out.push({x:path[i].x-dy*off, y:path[i].y+dx*off});
+    }
+    return out;
+  }
   function strokePts(pts){
     if(pts.length<2)return;
     g.beginPath();
@@ -6789,10 +6969,15 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
 
   for(const lay of layout.lines){
     /* 主线 = 游戏 SEGMENTS 的那条中心线（含 L/R 弯道的圆弧），复线两条并排、单线一条 */
-    const baseOffsets=lay.single?[0]:[-gapKm/2,gapKm/2];
     g.strokeStyle='#ffffff'; g.lineWidth=lineW;
     g.lineCap='round'; g.lineJoin='round';
-    for(const bo of baseOffsets) strokePts(offsetPts(lay.path,bo));
+    if(!lay.single){
+      for(const bo of [-gapKm/2,gapKm/2]) strokePts(offsetPts(lay.path,bo));
+    }else{
+      /* 单线线路：始末站附近两股，出站后聚拢成一股 */
+      strokePts(mergeOffsetPts(lay,lay.path,-1));
+      strokePts(mergeOffsetPts(lay,lay.path,+1));
+    }
 
     /* 车站配线：所有车站用同一套模板，与等级无关。
        侧线沿站点切线 ±180 世界单位，横向按 sideOffsetForStation 的 smoothstep 平滑进出，
@@ -6877,7 +7062,7 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
     g.strokeRect(p.x-4,p.y-4,8,8);
   }
 
-  /* 选中的车站：黄圈 + 十字，配合「线路重合」用 */
+  /* 选中的车站：黄圈 + 十字，配合地图选站用 */
   if(edit && MAP_SEL_ST){
     const q=P(MAP_SEL_ST.x,MAP_SEL_ST.y);
     g.save();
@@ -7107,7 +7292,7 @@ function bindMapCanvas(cv2,getView,isPlay){
         e.preventDefault();
         return;
       }
-      /* 点车站 = 选中该车站（线路重合用） */
+      /* 点车站 = 选中该车站（地图选站用） */
       const hs=mapHitStation(cv2,e,getView());
       if(hs){
         MAP_SEL_ST=hs; MAP_SEL_CV=null;
@@ -7136,7 +7321,8 @@ function bindMapCanvas(cv2,getView,isPlay){
       const uNow=(wx-d.cv.x0)*d.cv.dx+(wy-d.cv.y0)*d.cv.dy;
       const at=clamp(d.cv.frac+(uNow-d.cv.u)/Math.max(1e-6,d.cv.axisLen),0,1);
       const ln=LINES[d.key];
-      const st=ln&&ln.stations&&ln.stations[d.st];
+      /* 节点弯心写回 line.nodes，车站弯心写回 line.stations */
+      const st=ln ? ((d.st<0 && ln.nodes) ? ln.nodes[d.ni] : (ln.stations&&ln.stations[d.st])) : null;
       if(st){
         st.curveAt=Math.round(at*1000)/1000;
         /* 去掉 F/B（位置交给 curveAt）；默认半径不写出 @400，
@@ -7149,7 +7335,9 @@ function bindMapCanvas(cv2,getView,isPlay){
         const lay2=MAP_LAYOUT_CACHE;
         let found=null;
         for(const L of (lay2?lay2.lines:[])) if(L.key===d.key)
-          for(const c of (L.curves||[])) if(c.st===d.st) found=c;
+          for(const c of (L.curves||[])){
+            if(c.st===d.st && (d.st<0 ? (c.ni===d.ni) : true)){ found=c; break; }
+          }
         if(found) d.cv=found;
         mapEditState();
       }
@@ -7199,7 +7387,8 @@ function mapPushUndo(){
   const note={};
   for(const L of ((MAP_LAYOUT_CACHE&&MAP_LAYOUT_CACHE.lines)||[])){
     const ln=LINES[L.key];
-    if(ln&&Array.isArray(ln.stations)) note[L.key]=JSON.stringify(ln.stations);
+    if(ln&&Array.isArray(ln.stations))
+      note[L.key]=JSON.stringify({stations:ln.stations, nodes:ln.nodes||[]});
   }
   if(!Object.keys(note).length) return;
   MAP_UNDO.push(note);
@@ -7209,7 +7398,11 @@ function mapPushUndo(){
 function mapUndoStep(){
   const note=MAP_UNDO.pop();
   if(!note){ mapToast('没有可撤销的修改'); return; }
-  for(const k in note) if(LINES[k]) LINES[k].stations=JSON.parse(note[k]);
+  for(const k in note) if(LINES[k]){
+    const snap=JSON.parse(note[k]);
+    LINES[k].stations = Array.isArray(snap)?snap:snap.stations;   /* 兼容旧快照格式 */
+    LINES[k].nodes    = Array.isArray(snap)?(LINES[k].nodes||[]):(snap.nodes||[]);
+  }
   MAP_EDIT_DIRTY=true;
   renderMapCanvas();
   mapEditState();
@@ -7247,193 +7440,10 @@ function mapHitCurve(cv2,e,v){
     for(const cv of (L.curves||[])){
       const q=mapW2S(cv.x,cv.y,cv2.width,cv2.height,v);
       const d=Math.hypot(q.x-p.x,q.y-p.y);
-      if(d<bd){ bd=d; best={key:L.key, st:cv.st, cv:cv, cv2:cv2, view:v}; }
+      if(d<bd){ bd=d; best={key:L.key, st:cv.st, ni:(cv.ni!=null?cv.ni:-1), cv:cv, cv2:cv2, view:v}; }
     }
   }
   return best;
-}
-
-/* ================= 一键优化：正交化 + 枢纽股道对齐 =================
-   用户 2026-11-27：
-     ① 所有区间在「车站股道正南正北 / 正东正西」的前提下自动调整弯道；
-     ② 枢纽站（同名站）在各条线里的股道 1/2/3/4 完全重合；
-     ③ 允许区间里程微调；
-     ④ 只有启用「弯道手动编辑」才显示红点、才能拖弯道。
-   实现：把每条线重建为正交折线 —— 站台前后各 180 世界单位保持直线（站台才可能正），
-   区间内最多一个 90° 弯。先按枢纽连通性排序，逐条把车站钉到全局坐标（同名站同一个点、
-   同一根轴），再由摆好的坐标反算 km / 弯型 / 半径 / 弯心，几何与摆位严格一致。
-   世界单位：1 km = 200；a、b = 区间里两段直线的长度（都包含站台前后各 180）。 */
-const MAP_OPT_ARC_K  = 2 - Math.PI/2;   // phys = a + b - R*(2-π/2)
-const MAP_OPT_LEAD   = 180;             // 站台前后直线段（世界单位，不可压缩）
-const MAP_OPT_RMIN   = 120;             // 弯道最小半径
-const MAP_OPT_RMAX   = 400;             // 弯道最大半径（与主线默认一致）
-const MAP_OPT_MINSEG = 480;             // 直线区间最短（世界单位，要盖过 360+100 的夹取）
-
-function mapOptAxisOf(dx,dy){
-  return Math.abs(dx)>=Math.abs(dy) ? (dx>=0?0:2) : (dy>=0?1:3);
-}
-function mapForceStationK(key,i,kA){
-  const ln=LINES[key], st=ln&&ln.stations;
-  if(!st||i<0||i>=st.length) return 0;
-  const geom=buildMapLineGeom(ln);
-  const gs=geom.stations;
-  const kOf=n=>((Math.round(n.h/(Math.PI/2))%4)+4)%4;
-  const E=k=>({x:Math.sin(k*Math.PI/2), y:Math.cos(k*Math.PI/2)});
-  if(kOf(gs[i])===kA) return 0;
-  /* 单段计划：从 a 到 b，起朝向 kS、终朝向 kE，返回里程/弯型/弯心 */
-  const plan=(a,b,kS,kE)=>{
-    const d={x:b.x-a.x, y:b.y-a.y};
-    const e1=E(kS), e2=E(kE);
-    if(kE===kS){
-      const along=d.x*e1.x+d.y*e1.y;
-      const px=d.x-along*e1.x, py=d.y-along*e1.y;
-      if(Math.hypot(px,py)>70||along<=0) return null;
-      return {kmd:Math.max(MAP_OPT_MINSEG,along)/MAP_WORLD_PER_KM, curve:'', at:null, rad:0};
-    }
-    const diff=((kE-kS)%4+4)%4;
-    if(diff!==1&&diff!==3) return null;                 // 只支持 ±90°
-    const a1=d.x*e1.x+d.y*e1.y, b1=d.x*e2.x+d.y*e2.y;
-    const MIN=MAP_OPT_LEAD+MAP_OPT_RMIN;
-    if(a1<MIN-40||b1<MIN-40) return null;               // 太短，拼不出标准弯
-    const A=Math.max(MIN,a1), B=Math.max(MIN,b1);
-    let R=clamp((Math.min(A,B)-MAP_OPT_LEAD)*0.55, MAP_OPT_RMIN, MAP_OPT_RMAX), phys=0;
-    for(let g=0;g<24;g++){
-      phys=A+B-MAP_OPT_ARC_K*R;
-      const avail=phys-360, need=R*Math.PI/2;
-      if(avail>140&&need<avail*0.85) break;
-      R*=0.82; if(R<70){R=70;break;}
-    }
-    phys=A+B-MAP_OPT_ARC_K*R;
-    const lead=A-MAP_OPT_LEAD-R, tail=B-MAP_OPT_LEAD-R;
-    return {kmd:phys/MAP_WORLD_PER_KM, curve:(diff===1?'R90':'L90'),
-            at:clamp(lead/Math.max(1,lead+tail),0.02,0.98),
-            rad:(R<MAP_OPT_RMAX-2)?Math.round(R):0};
-  };
-  const n=gs.length;
-  const pPrev=(i>0)?plan(gs[i-1],gs[i],kOf(gs[i-1]),kA):null;
-  const pNext=(i+1<n)?plan(gs[i],gs[i+1],kA,kOf(gs[i+1])):null;
-  if(i>0 && !pPrev) return 0;            // 中间站：两侧都得能改
-  if(i+1<n && !pNext) return 0;
-  if(!pPrev && !pNext) return 0;
-
-  const oldPrev=(i>0)?((+st[i].km||0)-(+st[i-1].km||0)):0;
-  const oldNext=(i+1<n)?((+st[i+1].km||0)-(+st[i].km||0)):0;
-  let shift=0;
-  if(pPrev){
-    st[i-1].curveAfter=pPrev.curve+(pPrev.rad?'@'+pPrev.rad:'');
-    if(pPrev.curve) st[i-1].curveAt=Math.round(pPrev.at*1000)/1000;
-    else delete st[i-1].curveAt;
-    st[i].km=Math.round(((+st[i-1].km||0)+pPrev.kmd)*1000)/1000;
-    shift+=pPrev.kmd-oldPrev;
-  }
-  if(pNext){
-    st[i].curveAfter=pNext.curve+(pNext.rad?'@'+pNext.rad:'');
-    if(pNext.curve) st[i].curveAt=Math.round(pNext.at*1000)/1000;
-    else delete st[i].curveAt;
-    st[i+1].km=Math.round(((+st[i].km||0)+pNext.kmd)*1000)/1000;
-    shift+=pNext.kmd-oldNext;
-    for(let j=i+2;j<st.length;j++) st[j].km=Math.round(((+st[j].km||0)+shift)*1000)/1000;
-  }
-  MAP_EDIT_DIRTY=true;
-  return (pPrev?1:0)+(pNext?1:0);
-}
-
-function mapAlignStation(name){
-  const nm=String(name||'').trim();
-  if(!nm) return {ok:false,msg:'先在地图上点选一个车站'};
-  let occ=0, changes=0, axis=0, failN=0, lastMsg='';
-  for(let round=0;round<3;round++){
-    const lay=buildMapLayout(MAP_SEL, [], mapAnchorKey());
-    const items=[];
-    for(const L of lay.lines){
-      for(let i=0;i<L.stations.length;i++){
-        if(L.stations[i].name===nm){ items.push({key:L.key, i:i, ax:mapOptAxisOf(L.stations[i].dx,L.stations[i].dy)}); break; }
-      }
-    }
-    if(!items.length) return {ok:false,msg:'这张地图里没有「'+nm+'」站'};
-    occ=items.length;
-    const vote=[0,0,0,0];
-    for(const it of items) vote[it.ax]++;
-    let can=0; for(let a=1;a<4;a++) if(vote[a]>vote[can]) can=a;
-    axis=can;
-    let did=0;
-    for(const it of items){
-      if(it.ax===can) continue;
-      const ln=LINES[it.key];
-      if(!ln) continue;
-      const geom=buildMapLineGeom(ln);
-      const kCur=((Math.round(geom.stations[it.i].h/(Math.PI/2))%4)+4)%4;
-      const kA=((kCur+(can-it.ax))%4+4)%4;
-      const r=mapForceStationK(it.key,it.i,kA);
-      if(r){ did++; changes++; }
-      else failN++;
-    }
-    if(!did) break;
-  }
-  if(!changes && !failN) return {ok:true,occ:occ,axis:axis,done:0,msg:'这条站台已经是统一的朝向'};
-  return {ok:true,occ:occ,axis:axis,done:changes,fail:failN,
-          msg:changes?('已把 '+changes+' 条线路在「'+nm+'」的站台摆成同一朝向')
-                     :('这条线在「'+nm+'」是首站/末站（朝向由起点方向决定）或相邻区间太短，'
-                       +'单个车站改不了；可以改这条线路的起点方向，或手动调该站两侧区间的弯道')};
-}
-
-function mapOptimizeInterval(key,i){
-  const ln=LINES[key];
-  if(!ln||!Array.isArray(ln.stations)) return null;
-  const st=ln.stations;
-  if(!(i>=0&&i+1<st.length)) return null;
-  const geom=buildMapLineGeom(ln);
-  const A=geom.stations[i], B=geom.stations[i+1];
-  if(!A||!B) return null;
-  const dx=B.x-A.x, dz=B.y-A.y;
-  const h=A.h;
-  const e1={x:Math.sin(h), y:Math.cos(h)};
-  const nR={x:Math.cos(h), y:-Math.sin(h)};        // R90 转弯时的横向正方向
-  const aRaw=dx*e1.x+dz*e1.y;
-  const bRaw=dx*nR.x+dz*nR.y;
-  const oldKmd=(+st[i+1].km||0)-(+st[i].km||0);
-
-  /* 原弯道的左右：有就沿用（换向会让整条线掉头 90°），没有就按横向分量判断 */
-  const cur=String(st[i].curveAfter||'');
-  let isR;
-  if(/^R/.test(cur)) isR=true;
-  else if(/^L/.test(cur)) isR=false;
-  else isR=(bRaw>0);
-
-  let kmd, curve='', at=null, rad=0;
-  if(Math.abs(bRaw)<60 && aRaw>0){
-    kmd=Math.max(MAP_OPT_MINSEG,aRaw)/MAP_WORLD_PER_KM;
-    curve='';
-  }else{
-    let a=Math.max(MAP_OPT_LEAD+MAP_OPT_RMIN, aRaw);
-    let b=Math.max(MAP_OPT_LEAD+MAP_OPT_RMIN, Math.abs(bRaw));
-    let R=clamp((Math.min(a,b)-MAP_OPT_LEAD)*0.55, MAP_OPT_RMIN, MAP_OPT_RMAX);
-    let phys=0;
-    for(let g=0;g<24;g++){
-      phys=a+b-MAP_OPT_ARC_K*R;
-      const avail=phys-360, need=R*Math.PI/2;
-      if(avail>140 && need<avail*0.85) break;
-      R*=0.82;
-      if(R<70){ R=70; break; }
-    }
-    phys=a+b-MAP_OPT_ARC_K*R;
-    kmd=phys/MAP_WORLD_PER_KM;
-    const lead=a-MAP_OPT_LEAD-R, tail=b-MAP_OPT_LEAD-R;
-    at=clamp(lead/Math.max(1,lead+tail),0.02,0.98);
-    curve=(isR?'R90':'L90');
-    rad=(R<MAP_OPT_RMAX-2)?Math.round(R):0;
-  }
-  if(!isFinite(kmd)||kmd<=0.2) return null;
-
-  const delta=kmd-oldKmd;
-  st[i].curveAfter=curve+(rad?'@'+rad:'');
-  if(curve) st[i].curveAt=Math.round(at*1000)/1000;
-  else delete st[i].curveAt;
-  st[i+1].km=Math.round(((+st[i].km||0)+kmd)*1000)/1000;
-  for(let j=i+2;j<st.length;j++)
-    st[j].km=Math.round(((+st[j].km||0)+delta)*1000)/1000;
-  MAP_EDIT_DIRTY=true;
-  return {key:key, i:i, curve:st[i].curveAfter||'直道', kmd:kmd, delta:delta};
 }
 
 function renderMapPage(){
@@ -7479,18 +7489,6 @@ function renderMapPage(){
   };
   const un=document.getElementById('map-undo-btn');
   if(un) un.onclick=()=>mapUndoStep();
-  /* 线路重合（先点车站选中） */
-  const ob=document.getElementById('map-opt-btn');
-  if(ob) ob.onclick=()=>{
-    if(!MAP_SEL_ST){ mapToast('先在地图上点选一个车站，再点「线路重合」'); return; }
-    mapPushUndo();
-    const r=mapAlignStation(MAP_SEL_ST.name);
-    if(!r||!r.ok){ mapToast((r&&r.msg)||'这个车站没法处理'); return; }
-    renderMapCanvas();
-    MAP_SEL_ST={name:MAP_SEL_ST.name, x:MAP_SEL_ST.x, y:MAP_SEL_ST.y};
-    mapEditState();
-    mapToast(r.msg+(r.fail?('（'+r.fail+' 条区间太短没动）'):'')+' · 点「保存弯道」写入本地');
-  };
   /* 弯道手动编辑开关 */
   const ce=document.getElementById('map-curve-edit');
   if(ce){
