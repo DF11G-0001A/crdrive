@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1205-2040</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1208-1725</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -164,12 +164,12 @@ box-shadow:0 2px 8px rgba(0,0,0,0.5);-webkit-tap-highlight-color:transparent}
 box-shadow:0 0 14px rgba(250,204,21,0.75)}
 #btn-light.na{background:rgba(96,96,96,0.75);color:#cbd5e1}
 /* 行车时刻表：运行中固定显示在右侧 */
-#tt-panel{position:fixed;right:12px;top:118px;width:212px;
+#tt-panel{position:fixed;right:12px;top:118px;width:228px;
 max-height:calc(100vh - 140px);display:none;flex-direction:column;
 background:rgba(6,11,20,0.86);border:1px solid rgba(110,175,240,0.35);
 border-radius:10px;overflow:hidden;z-index:20}
 #tt-body{overflow-y:auto}
-.tt-head,.tt-row{display:grid;grid-template-columns:1fr 44px 44px 30px;gap:2px;
+.tt-head,.tt-row{display:grid;grid-template-columns:1fr 36px 36px 24px 58px;gap:2px;
 padding:5px 8px;font-size:11px;line-height:1.35;align-items:center}
 .tt-head{color:#93c5fd;font-size:10px;letter-spacing:1px;
 border-bottom:1px solid rgba(110,175,240,0.3);background:rgba(10,18,32,0.9)}
@@ -179,8 +179,8 @@ border-bottom:1px solid rgba(110,175,240,0.3);background:rgba(10,18,32,0.9)}
 .tt-row.done{color:#64748b;opacity:0.6}
 .tt-row.now{background:rgba(34,197,94,0.22);color:#e8eef7;font-weight:700}
 @media(max-width:760px){
-#tt-panel{width:158px;top:120px;right:8px}
-.tt-head,.tt-row{grid-template-columns:1fr 38px 38px 24px;font-size:10px;padding:4px 6px}
+#tt-panel{width:184px;top:120px;right:8px}
+.tt-head,.tt-row{grid-template-columns:1fr 32px 32px 20px 48px;font-size:10px;padding:4px 6px}
 }
 /* 时刻表下方：站牌(黑底灰框) + 列车组成信息 */
 #tt-body{flex:1 1 auto;min-height:0;overflow-y:auto}
@@ -232,7 +232,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <div id="info"></div>
 
 <div id="tt-panel">
-<div class="tt-head"><span>车站</span><span>到点</span><span>开点</span><span>停时</span></div>
+<div class="tt-head"><span>车站</span><span>到点</span><span>开点</span><span>停时</span><span>均速km/h</span></div>
 <div id="tt-body"></div>
 <div id="board-panel">
   <div id="board-sign">
@@ -249,7 +249,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1205-2040</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1208-1725</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -392,13 +392,9 @@ Esc 暂停 / 继续
 <div class="screen-inner">
 <h1>任务编辑器</h1>
 <div class="row"><label>任务名</label><input type="text" id="task-name" value=""></div>
-<div class="row"><label>车次号</label><input type="text" id="task-train-no" value=""></div>
-<div class="row"><label>方向</label>
-<select id="task-direction">
-<option value="down">下行</option>
-<option value="up">上行</option>
-</select>
-</div>
+<div class="row"><label>车次一</label><input type="text" id="task-train-no-1" value="" placeholder="上行偶数 / 下行奇数"></div>
+<div class="row"><label>车次二</label><input type="text" id="task-train-no-2" value="" placeholder="反向车次；单方向任务可留空"></div>
+<div class="row" style="display:block"><div id="task-dir-hint" style="font-size:12px;color:#7dd3fc;line-height:1.6"></div></div>
 <div class="row" style="display:block">
 <label style="display:block;margin-bottom:6px">经由（一条任务可经多条线路拼接）</label>
 <div id="via-list"></div>
@@ -4760,10 +4756,13 @@ function lineInfoText(line){
 }
 function taskInfoText(task){
   if(!task) return '';
-  const dir = task.direction==='up' ? '上行' : '下行';
+  const dirs=viaDirections(task);
+  const hasDown=dirs.indexOf('down')>=0, hasUp=dirs.indexOf('up')>=0;
+  const dir = hasDown&&hasUp ? '上下行' : (hasUp?'上行':'下行');
   const stops=(task.schedule||[]).filter(s=>s.stop);
   const names=stops.map(s=>s.name);
-  let s=(task.trainNo||'')+' · '+dir;
+  const nos=[task.trainNo1||task.trainNo||'',task.trainNo2||''].filter(Boolean).join(' / ');
+  let s=nos+' · '+dir;
   if(stops.length>=2)
     s+=' · '+minToStr(hhmmToMin(stops[0].arr||0))+' 开 → '+minToStr(hhmmToMin(stops[stops.length-1].arr||0))+' 到';
   s+='\n停靠 '+stops.length+' 站：'+names.slice(0,6).join('、')+(names.length>6?' …':'');
@@ -4926,7 +4925,7 @@ function newTask(){
   const sts=line.stations||[];
   const via=[{from: sts.length?sts[0].name:'(起点)', lineId:lineId, to: sts.length?sts[sts.length-1].name:'(终点)'}];
   TASKS[newKey]={
-    name:'新任务', trainNo:'K000', direction:'down', startTime:1200, via:via,
+    name:'新任务', trainNo:'K001', trainNo1:'K001', trainNo2:'', direction:'down', startTime:1200, via:via,
     schedule: buildDefaultSchedule(line, sts.filter(s=>isTe(s)).map(s=>s.name), 1200),
     locoModel:'', locoNo:'', locoOwner:'', carModel:'', crew:'',
     trainOrigin:'', trainTerminus:''
@@ -4958,21 +4957,37 @@ function stopMinutesText(st){
   if(m<0)m+=1440;
   return m>0?String(m):'—';
 }
+/* 区间均速：上一站到本站的里程 ÷（本站图定到点 − 上一站图定开点）小时数。
+   时刻表里的 HHMM 不保留日期，跨零点必须把到点往后加一天；
+   里程用复合线路 center（世界单位，1km=200）算，不受同名站影响。 */
+function legAvgSpeedText(prev,cur){
+  if(!prev) return '--';
+  const km=Math.abs((cur.center-prev.center)/200);
+  let a=hhmmToMin(prev.dep||0), b=hhmmToMin(cur.arr||0);
+  if(b<a) b+=1440;                 // 跨日：次日到点
+  const hours=(b-a)/60;
+  if(!(hours>0)||!(km>0)) return '—';
+  const v=km/hours;
+  return String(Math.round(v));
+}
 function buildTimetablePanel(){
   const box=document.getElementById('tt-body');
   if(!box)return;
   box.innerHTML=''; ttRows=[]; _ttNow=null;
   const list=[];
   for(const s of currentStations) if(s.stop) list.push(s);   // 始终按经由 from→to 正向排列
-  for(const s of list){
+  for(let i=0;i<list.length;i++){
+    const s=list[i];
     const row=document.createElement('div');
     row.className='tt-row'+(s.techStop?' tech':'');
     const stopTxt = s.techStop ? '技停' : stopMinutesText(s);
+    const spdTxt = legAvgSpeedText(i>0?list[i-1]:null, s);
     row.innerHTML=
       '<span>'+esc(s.name)+(s.techStop?'（技停）':'')+'</span>'+
       '<span>'+minToStr(hhmmToMin(s.arr||0))+'</span>'+
       '<span>'+minToStr(hhmmToMin(s.dep||0))+'</span>'+
-      '<span>'+stopTxt+'</span>';
+      '<span>'+stopTxt+'</span>'+
+      '<span title="'+spdTxt+' km/h">'+spdTxt+'</span>';
     box.appendChild(row);
     ttRows.push({el:row,name:s.name});
   }
@@ -5122,6 +5137,7 @@ function restoreSnapshot(sv){
       _singleEndpoint:def?!!def._singleEndpoint:!!s._singleEndpoint});
   });
   trainPos=sv.trainPos; speed=sv.speed||0; throttle=0;
+  VIA_SEGS=buildViaSegs(task); syncRouteState();
   gameTimeMin=sv.gameTimeMin; score=sv.score||0; elapsed=sv.elapsed||0;
   gameState=sv.gameState||'DRIVING';
   doorAnimProgress=sv.doorAnimProgress||0; boardingTimer=sv.boardingTimer||0;
@@ -5234,6 +5250,7 @@ function startGame(){
   for(const st of currentStations)if(st.stop){candidate=st;break;}
   if(!candidate){alert('请至少勾选一个停靠站');return;}
   trainPos=candidate.center + STOP_MARKER_OFF*dirSign();
+  VIA_SEGS=buildViaSegs(task); syncRouteState();   // 方向/车次按首段经由派生
   candidate.selected=false;
   gameTimeMin=hhmmToMin(candidate.arr);
   lastStoppedStation=candidate;
@@ -5307,6 +5324,7 @@ function renderViaEditor(){
       '<input class="via-from" placeholder="起始站" value="'+esc(v.from||'')+'" style="width:110px">'+
       '<span class="via-sep">—</span>'+
       '<select class="via-line" style="max-width:160px"></select>'+
+      '<span class="via-dir" style="font-weight:700;min-width:34px"></span>'+
       '<span class="via-sep">→</span>'+
       '<input class="via-to" placeholder="终点站" value="'+esc(v.to||'')+'" style="width:110px">'+
       '<button class="via-del" type="button" title="删除此段" style="padding:2px 8px">×</button>'+
@@ -5324,6 +5342,7 @@ function renderViaEditor(){
     });
     refreshViaLineOptions(row,idx);
   });
+  refreshViaDirLabels();
 }
 // 根据起始/终点站，在所有线路里匹配同时含两站的线路，填充下拉
 function refreshViaLineOptions(row,idx){
@@ -5352,7 +5371,24 @@ function refreshViaLineOptions(row,idx){
   }
   afterViaChange();
 }
-function afterViaChange(){ refreshViaPreview(); }
+function afterViaChange(){ refreshViaDirLabels(); refreshViaPreview(); }
+function refreshViaDirLabels(){
+  const task=TASKS[editingTaskKey]; if(!task) return;
+  const dirs=viaDirections(task);
+  document.querySelectorAll('#via-list .via-row').forEach((row,i)=>{
+    const el=row.querySelector('.via-dir'); if(!el) return;
+    const d=dirs[i];
+    el.textContent=d==='up'?'上行':d==='down'?'下行':'?';
+    el.style.color=d==='up'?'#a5b4fc':d==='down'?'#fde68a':'#f87171';
+  });
+  const hint=document.getElementById('task-dir-hint');
+  if(hint){
+    const hasDown=dirs.indexOf('down')>=0, hasUp=dirs.indexOf('up')>=0;
+    let txt='线路方向：'+dirs.map(d=>d==='up'?'上行':d==='down'?'下行':'?').join(' → ');
+    txt+='　（'+(hasDown&&hasUp?'上下行混合，需两个车次':hasDown?'全程下行，车次末位应为奇数':'全程上行，车次末位应为偶数')+'）';
+    hint.textContent=txt;
+  }
+}
 // 显示经由链预览 + 用复合线路重建时刻表（保留同名站既有停靠/时刻）
 function refreshViaPreview(){
   const task=TASKS[editingTaskKey];
@@ -5365,11 +5401,13 @@ function refreshViaPreview(){
     return;
   }
   err.textContent='';
+  const dirs=viaDirections(task);
   let txt=String(task.via[0].from||'?');
   for(let i=0;i<task.via.length;i++){
     const v=task.via[i];
     const ln=LINES[v.lineId];
-    txt += ' —'+(ln?ln.name:'?')+'→ '+(v.to||'?');
+    const d=dirs[i];
+    txt += ' —'+(ln?ln.name:'?')+'('+(d==='up'?'上行':d==='down'?'下行':'?')+')→ '+(v.to||'?');
   }
   prev.textContent='经由链：'+txt;
   rebuildScheduleFromComposite(r.line);
@@ -5425,8 +5463,8 @@ function openEditor(taskKey){
   if(!Array.isArray(task.via)) task.via=[{from:'',lineId:'',to:''}];
   if(!Array.isArray(task.schedule)) task.schedule=[];
   document.getElementById('task-name').value=task.name;
-  document.getElementById('task-train-no').value=task.trainNo||'';
-  document.getElementById('task-direction').value=task.direction||'down';
+  document.getElementById('task-train-no-1').value=task.trainNo1||task.trainNo||'';
+  document.getElementById('task-train-no-2').value=task.trainNo2||'';
   document.getElementById('task-start-time').value=task.startTime||1149;
   document.getElementById('task-loco-model').value=task.locoModel||'';
   document.getElementById('task-loco-no').value=task.locoNo||'';
@@ -5446,6 +5484,71 @@ function openEditor(taskKey){
   applyChrome();
 }
 
+/* ===== 线路方向 / 双车次：顺线路 stations[0]→末尾 = 下行，逆线路 = 上行 =====
+   方向不再手选，完全由每段经由的起讫站在原线里的先后决定。 */
+function viaDirection(v){
+  if(!v) return null;
+  const ln=LINES[v.lineId];
+  if(!ln||!Array.isArray(ln.stations)) return null;
+  const sts=ln.stations;
+  const fi=sts.findIndex(x=>String(x.name||'').trim()===String(v.from||'').trim());
+  const ti=sts.findIndex(x=>String(x.name||'').trim()===String(v.to||'').trim());
+  if(fi<0||ti<0||fi===ti) return null;
+  return (+sts[ti].km||0)<(+sts[fi].km||0) ? 'up' : 'down';
+}
+function viaDirections(task){
+  if(!task||!Array.isArray(task.via)) return [];
+  return task.via.map(v=>viaDirection(v));
+}
+function trainNoParity(no){
+  const m=String(no||'').match(/(\d)\D*$/);   // 末位数字
+  if(!m) return null;
+  return (+m[1])%2===1 ? 'odd' : 'even';
+}
+function trainNoForDir(dir,task){
+  if(!task) return '';
+  const n1=String(task.trainNo1||task.trainNo||'').trim();
+  const n2=String(task.trainNo2||'').trim();
+  const want=(dir==='up')?'even':'odd';
+  if(n1&&trainNoParity(n1)===want) return n1;
+  if(n2&&trainNoParity(n2)===want) return n2;
+  return n1||n2||'';                    // 旧任务奇偶不符时仍按原车次显示
+}
+function validateTrainNumbers(task,n1,n2){
+  const dirs=viaDirections(task);
+  if(!dirs.length) return '经由方向无法识别，请检查经由站与线路';
+  const hasDown=dirs.indexOf('down')>=0, hasUp=dirs.indexOf('up')>=0;
+  const p1=trainNoParity(n1), p2=trainNoParity(n2);
+  const s1=String(n1||'').trim(), s2=String(n2||'').trim();
+  if(!s1) return '请填写车次一';
+  if(hasDown&&hasUp){
+    if(!s2) return '经由同时包含上行和下行，必须填写车次二';
+    if(p1===p2) return '车次一与车次二末位奇偶必须不同（上行偶数、下行奇数）';
+    return '';
+  }
+  const need=hasDown?'odd':'even';
+  if(p1===need||p2===need) return '';
+  return hasDown
+    ? '经由全为下行，需要末位奇数的车次：车次一为偶数且车次二为空，请重填'
+    : '经由全为上行，需要末位偶数的车次：车次一为奇数且车次二为空，请重填';
+}
+/* 运行中按当前里程落在哪一段经由，派生上下行与车次号 */
+function syncRouteState(){
+  if(!currentLine||!currentTaskKey) return;
+  const task=TASKS[currentTaskKey];
+  if(!task) return;
+  if(!VIA_SEGS.length) VIA_SEGS=buildViaSegs(task);
+  if(!VIA_SEGS.length) return;
+  const firstKm=(currentLine.stations&&currentLine.stations[0]&&+currentLine.stations[0].km)||0;
+  const kmAbs=firstKm+(trainPos-SEG_HALF)/200;
+  let seg=null;
+  for(const q of VIA_SEGS) if(kmAbs>=q.km0-0.05&&kmAbs<=q.km1+0.05){seg=q;break;}
+  if(!seg) seg=kmAbs<VIA_SEGS[0].km0?VIA_SEGS[0]:VIA_SEGS[VIA_SEGS.length-1];
+  const d=(+seg.origTo<+seg.origFrom)?'up':'down';
+  if(direction!==d) direction=d;
+  const no=trainNoForDir(d,task);
+  if(no&&trainNo!==no) trainNo=no;
+}
 function collectViaFromDOM(){
   const task=TASKS[editingTaskKey];
   const rows=document.querySelectorAll('#via-list .via-row');
@@ -5506,15 +5609,18 @@ function commitEditorTask(){
 
 document.getElementById('save-task-btn').addEventListener('click',()=>{
   const name=document.getElementById('task-name').value.trim();
-  const tno=document.getElementById('task-train-no').value.trim();
-  const dir=document.getElementById('task-direction').value;
+  const n1=document.getElementById('task-train-no-1').value.trim();
+  const n2=document.getElementById('task-train-no-2').value.trim();
   const st=+document.getElementById('task-start-time').value||1200;
-  if(!tno){alert('请输入车次号');return;}
+  if(!n1){alert('请输入车次一');return;}
   if(!commitEditorTask()) return;
   const task=TASKS[editingTaskKey];
+  const err=validateTrainNumbers(task,n1,n2);
+  if(err){ alert('车次与经由方向不匹配，请重填：\n\n'+err); return; }
   task.name=name||task.name;
-  task.trainNo=tno;
-  task.direction=dir;
+  task.trainNo1=n1; task.trainNo2=n2; task.trainNo=n1;
+  const dirs=viaDirections(task);
+  task.direction=dirs[0]||'down';        // 方向由经由派生，不再手选
   task.startTime=st;
   collectTaskMeta(task);
   saveTasks();
@@ -5528,13 +5634,17 @@ document.getElementById('saveas-task-btn').addEventListener('click',()=>{
   if(!commitEditorTask()) return;       // 先把当前 DOM 上的经由写回 src 并校验
   collectTaskMeta(src);                 // 同步编辑器里新填的机车/客车信息
   const name=(document.getElementById('task-name').value.trim()||src.name);
-  const tno=document.getElementById('task-train-no').value.trim();
-  const dir=document.getElementById('task-direction').value;
+  const n1=document.getElementById('task-train-no-1').value.trim();
+  const n2=document.getElementById('task-train-no-2').value.trim();
   const st=+document.getElementById('task-start-time').value||1200;
-  if(!tno){alert('请输入车次号');return;}
+  if(!n1){alert('请输入车次一');return;}
+  const verr=validateTrainNumbers(src,n1,n2);
+  if(verr){ alert('车次与经由方向不匹配，请重填：\n\n'+verr); return; }
   const newKey='task-'+Date.now();
+  const dirs=viaDirections(src);
   TASKS[newKey]={
-    name:name+' (副本)', trainNo:tno, direction:dir,
+    name:name+' (副本)', trainNo:n1, trainNo1:n1, trainNo2:n2,
+    direction:dirs[0]||'down',
     startTime:st,
     via:JSON.parse(JSON.stringify(src.via)),
     schedule:JSON.parse(JSON.stringify(src.schedule)),
@@ -6052,7 +6162,9 @@ function exportTask(key){
   }
   const text = packText('task', {
     task: {
-      name:task.name, trainNo:task.trainNo, direction:task.direction,
+      name:task.name, trainNo:task.trainNo,
+      trainNo1:task.trainNo1||task.trainNo||'', trainNo2:task.trainNo2||'',
+      direction:task.direction,
       startTime:task.startTime, via:clone(task.via), schedule:clone(task.schedule),
       locoModel:task.locoModel||'', locoNo:task.locoNo||'', locoOwner:task.locoOwner||'',
       carModel:task.carModel||'', crew:task.crew||'',
@@ -6180,7 +6292,9 @@ function importLinePack(pack){
 function commitImportedTask(t, via, lineKey){
   const no = String(t.trainNo||'').toUpperCase();
   const base = {
-    name:t.name, trainNo:t.trainNo, direction:t.direction||'down',
+    name:t.name, trainNo:t.trainNo||t.trainNo1||'',
+    trainNo1:t.trainNo1||t.trainNo||'', trainNo2:t.trainNo2||'',
+    direction:t.direction||'down',
     startTime:t.startTime, via:via, schedule:t.schedule||[],
     locoModel:t.locoModel||'', locoNo:t.locoNo||'', locoOwner:t.locoOwner||'',
     carModel:t.carModel||'', crew:t.crew||'',
@@ -6282,7 +6396,9 @@ function importBundlePack(pack){
     if(tk && !overwrite) tk = null;
     if(!tk) tk = TASKS[k] ? uniqKey('task', x=>!!TASKS[x]) : k;
     TASKS[tk] = {
-      name:t.name, trainNo:t.trainNo, direction:t.direction||'down',
+      name:t.name, trainNo:t.trainNo||t.trainNo1||'',
+      trainNo1:t.trainNo1||t.trainNo||'', trainNo2:t.trainNo2||'',
+      direction:t.direction||'down',
       startTime:t.startTime, via:via, schedule:t.schedule||[]
     };
     nt++;
@@ -6358,6 +6474,7 @@ function loop(t){
     }
     elapsed+=dt;
     gameTimeMin+=dt*TIME_SCALE/60;
+    syncRouteState();          // 跨入不同方向的经由段时自动换车次/上下行
     updatePhysics(dt);
     checkDispatch();
     checkStop();
