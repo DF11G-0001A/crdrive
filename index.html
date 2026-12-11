@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1208-1725</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1211-2000</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -33,6 +33,19 @@ border-radius:14px;color:#fff;background:#1f2937;-webkit-tap-highlight-color:tra
 #btn-door{background:#b45309}#btn-door:active{background:#d97706}
 #btn-panto{background:#475569}#btn-panto:active{background:#64748b}
 #btn-panto.up{background:#0e7490;box-shadow:0 0 12px rgba(14,116,144,0.7)}
+/* 无线电联控呼叫栏：银色框屏，平时暗；按住空格 / 语音朗读时点亮 */
+#radio-bar{display:flex;flex-direction:column;gap:3px;margin-top:8px;min-height:52px;
+padding:7px 12px;border:1px solid #94a3b8;border-radius:10px;
+background:linear-gradient(180deg,#e2e8f0,#94a3b8);color:#1e293b;
+box-shadow:inset 0 1px 0 rgba(255,255,255,.85),0 2px 8px rgba(0,0,0,.45);
+opacity:.5;transition:opacity .15s,box-shadow .15s,border-color .15s;
+touch-action:none;-webkit-tap-highlight-color:transparent}
+#radio-bar.on{opacity:1;border-color:#fbbf24;
+box-shadow:0 0 18px rgba(250,204,21,.85),inset 0 1px 0 rgba(255,255,255,.95)}
+#radio-bar .rb-meta{font-size:11px;color:#334155;letter-spacing:.5px}
+#radio-bar .rb-msg{font-size:15px;font-weight:700;line-height:1.25;
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#radio-bar.on .rb-msg{color:#0f172a}
 #btn-mute{position:fixed;bottom:110px;right:16px;width:52px;height:52px;
 border-radius:50%;border:none;background:rgba(30,64,175,0.9);color:#fff;
 font-size:22px;cursor:pointer;z-index:30;box-shadow:0 2px 8px rgba(0,0,0,0.5);
@@ -225,6 +238,10 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <button id="btn-door">开门/关门</button>
 <button id="btn-panto">升弓/降弓</button>
 </div>
+<div id="radio-bar" title="长按空格 2 秒呼叫前方车站">
+<div class="rb-meta">联控车站：<span id="rb-station">--</span></div>
+<div class="rb-msg" id="rb-msg"></div>
+</div>
 <button id="btn-mute">🔊</button>
 <button id="btn-pause">❚❚</button>
 <button id="btn-light">车灯</button>
@@ -249,7 +266,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1208-1725</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1211-2000</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -568,6 +585,8 @@ function toggleMute(){
   if(audioMuted){
     btn.textContent = '🔇';
     btn.classList.add('muted');
+    if(window.speechSynthesis){ try{window.speechSynthesis.cancel();}catch(e){} }
+    radioToken++; radioPlaying=false; radioIdle();
     for(const k in audioCache){
       audioCache[k].pause();
       audioCache[k].currentTime = 0;
@@ -1459,6 +1478,9 @@ let camWorldX=0,camWorldZ=0,camHeading=0;
 let sideFollow=0,sideProgress=0,sideTarget=0;
 const SIDE_TRANS_SPEED=2.5;   /* 侧线跟随过渡速度（历史版本值；当前基线漏了定义，补回以免 updateCamera 抛错） */
 let message='',messageTimer=0;
+/* 无线电联控：长按空格 2 秒呼叫前方车站；按下的瞬间点亮，朗读时保持点亮 */
+let radioHolding=false,radioHoldStart=0;
+let radioLit=false,radioStation='--',radioMsg='',radioPlaying=false,radioToken=0;
 let checkStopLocked=false;
 let gameState='DRIVING';
 let doorAnimProgress=0,boardingTimer=0;
@@ -4074,11 +4096,17 @@ function checkDispatch(){
   const d=(stopPos-trainPos)*dirSign();
   if(d>550&&d<650){
     ns._cmdSent=true;
-    const track=getTrackNo(ns,direction);
-    const action=ns.stop?'停车':'通过';
-    showMsg(`客车${trainNo} ${ns.name} ${track}道${action}`+
-      (action==='通过'?dispatchSuffix(ns):''),8);
+    /* 进站/通过命令先登记，等司机在运行中长按松开空格时才播放 */
+    radioPublish(ns,radioCommandOf(ns));
   }
+}
+/* 到站结算：呼叫过就不扣分；没呼叫扣 10 分，返回可拼进提示语的尾巴 */
+function radioMissSuffix(st){
+  if(!st||st._radioSettled) return '';
+  st._radioSettled=true;
+  if(st._called) return '';
+  score-=10;
+  return '，未呼叫 -10 分';
 }
 
 function checkStop(){
@@ -4088,12 +4116,14 @@ function checkStop(){
   const stopPos=st.center + STOP_MARKER_OFF*dirSign();
   const d=(trainPos-stopPos)*dirSign();
   if(!st.stop){
-    if(d>20){st.selected=false;st._cmdSent=false;}
+    if(d>20){ const miss=radioMissSuffix(st); st.selected=false;st._cmdSent=false;
+      if(miss) showMsg('通过 '+st.name+'，未呼叫 -10 分',3); }
     return;
   }
   if(d>STOP_WINDOW+5){
+    const miss=radioMissSuffix(st);
     st.selected=false;st._cmdSent=false;
-    showMsg(`越站！错过 ${st.name}，-50 分`,3);
+    showMsg(`越站！错过 ${st.name}，-50 分`+miss,3);
     score-=50;return;
   }
   if(speed<0.3&&Math.abs(d)<STOP_WINDOW){
@@ -4103,6 +4133,7 @@ function checkStop(){
     else if(err>=ZERO_ERR)pts=0;
     else pts=Math.round(100*(ZERO_ERR-err)/(ZERO_ERR-PERFECT_WINDOW));
     score+=pts;
+    const miss=radioMissSuffix(st);
     const grade=err<=PERFECT_WINDOW?'完美对标！':err<=0.5?'对标优秀':err<=1.1?'对标一般':'对标较差';
     lastStoppedStation=st;
     sidingEntryMin=gameTimeMin;
@@ -4110,7 +4141,7 @@ function checkStop(){
 
     // 终点站判定：本务之后没有更多停靠站
     if(!nextStopStation()){
-      showMsg(`到达终点站 ${st.name}，${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分`,5);
+      showMsg(`到达终点站 ${st.name}，${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分`+miss,5);
       checkStopLocked=true;
       endGame(false, '到达终点站 '+st.name);
       return;
@@ -4118,10 +4149,10 @@ function checkStop(){
 
     if(st.techStop){
       // 技停：不办理客运业务，不开门，直接等待开车时间后离站
-      showMsg(`${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分（${st.name} 技停，不停车办理客运）`,6);
+      showMsg(`${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分（${st.name} 技停，不停车办理客运）`+miss,6);
       gameState='WAITING';
     }else{
-      showMsg(`${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分，请开门`,5);
+      showMsg(`${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分，请开门`+miss,5);
       gameState='STOPPED';
     }
     checkStopLocked=true;
@@ -4212,8 +4243,8 @@ function updateDoors(dt){
       if(lateMin>=0 || gameTimeMin>=depMin-SIGNAL_LEAD_MIN){
         gameState='READY';
         const suf=dispatchSuffix(st);
-        showMsg(`客车${trainNo} ${st.name} ${track}道出站信号好了`+
-          (suf||'，可以开车')+(lateMin>=1?`（晚点 ${Math.round(lateMin)} 分）`:''),8);
+        const cmd=`客车${trainNo} ${radioName(st)} ${track}道出站信号好了`+(suf||'，可以开车');
+        radioBroadcast(st,cmd);
       }else{
         gameState='WAITING';
         showMsg(`乘降完毕，${st.name} ${minToStr(depMin)} 开车，开车前 ${SIGNAL_LEAD_MIN} 分钟给信号`,10);
@@ -4231,8 +4262,9 @@ function checkDeparture(){
     gameState='READY';
     const track=getTrackNo(st,direction);
     st._cmdSent=false;
-    showMsg(`客车${trainNo} ${st.name} ${track}道出站信号好了`+
-      (dispatchSuffix(st)||'，可以开车'),8);
+    const cmd=`客车${trainNo} ${radioName(st)} ${track}道出站信号好了`+
+      (dispatchSuffix(st)||'，可以开车');
+    radioBroadcast(st,cmd);
   }
 }
 
@@ -4257,6 +4289,128 @@ function checkStartSignalDelay(dt){
 }
 
 function showMsg(t,d){message=t;messageTimer=d;}
+
+/* ===== 无线电联控呼叫 =====
+   长按空格 2 秒：呼叫前方车站 → 语音朗读调度命令 + 银色框屏显示；
+   播放结束自动回暗，再长按可复诵同一条命令，循环。 */
+function radioRender(){
+  const bar=document.getElementById('radio-bar'); if(!bar) return;
+  bar.classList.toggle('on',!!radioLit);
+  const st=document.getElementById('rb-station'), msg=document.getElementById('rb-msg');
+  if(st) st.textContent=radioStation||'--';
+  if(msg) msg.textContent=radioMsg||'';
+}
+function radioShow(station,msg,lit){
+  radioStation=station; radioMsg=msg; radioLit=!!lit; radioRender();
+}
+function radioIdle(){ radioShow('--','',false); }
+/* 调度命令里的站名一律带「站」字；已经带的不重复加 */
+function radioName(st){
+  const n=String((st&&st.name)||'').trim();
+  return n ? (/站$/.test(n)?n:n+'站') : '';
+}
+/* 任意调度命令发布时登记到该站，长按即可呼叫复诵这条命令 */
+function radioPublish(st,text){
+  if(!st||!text) return;
+  st._radioCmd=text;
+}
+/* 调度命令发布即自动播放：同步到联控栏 + 朗读；之后由司机长按复诵 */
+function radioBroadcast(st,text){
+  if(!st||!text) return;
+  radioPublish(st,text);
+  st._radioPlayed=true;      // 已由系统朗读过；之后司机按键即为复诵
+  radioShow(radioName(st),text,true);
+  radioSpeak(text,++radioToken);
+}
+/* 呼叫目标：已停在车站 → 本站；运行中 → 前方站（且必须 5km 内） */
+function radioTarget(){
+  if(lastStoppedStation && speed<0.3 &&
+     Math.abs(trainPos-lastStoppedStation.center)<250)
+    return {st:lastStoppedStation,mode:'stopped',dist:0};
+  const ns=nextStopStation();
+  if(!ns) return {st:null,mode:'none',dist:1e9};
+  const stopPos=ns.center + STOP_MARKER_OFF*dirSign();
+  return {st:ns,mode:'approach',dist:(stopPos-trainPos)*dirSign()};
+}
+const RADIO_RANGE_KM=5, RADIO_RANGE=RADIO_RANGE_KM*200;   // 5km = 1000 世界单位
+function radioCommandOf(st){
+  if(!st) return '';
+  const track=getTrackNo(st,direction);
+  const action=st.stop?'停车':'通过';
+  return `客车${trainNo} ${radioName(st)} ${track}道${action}`+
+    (action==='通过'?dispatchSuffix(st):'');
+}
+/* 朗读专用：K快 Z直 T特，数字按军语读法 */
+function radioSpeechText(text){
+  const L={K:'快',Z:'直',T:'特'};
+  const D={'1':'幺','2':'两','3':'三','4':'四','5':'五','6':'六','7':'拐','8':'八','9':'九','0':'洞'};
+  return String(text||'').replace(/[KZT]/gi,c=>L[c.toUpperCase()]||c)
+                         .replace(/\d/g,d=>D[d]||d);
+}
+function radioBeginHold(){
+  if(appState!=='PLAYING'||mapOpen||radioHolding) return;
+  radioHolding=true; radioHoldStart=performance.now();
+  const t=radioTarget();
+  if(!t.st) radioShow('--','无前方车站',true);
+  else if(t.mode==='approach'&&t.dist>RADIO_RANGE)
+    radioShow(radioName(t.st),'距离 '+radioName(t.st)+' '+(t.dist/200).toFixed(1)+' km，5 km 内才能呼叫',true);
+  else radioShow(radioName(t.st),'正在呼叫…',true);
+}
+function radioEndHold(){
+  if(!radioHolding) return false;
+  radioHolding=false;
+  const held=performance.now()-radioHoldStart;
+  if(held>=2000){ radioCall(); return true; }
+  radioIdle(); return false;   // 短按仍按旧习惯开门/关门
+}
+function radioCall(){
+  const t=radioTarget();
+  if(!t.st){ radioShow('--','无前方车站',true);
+    setTimeout(()=>{if(!radioPlaying)radioIdle();},1200); return; }
+  if(t.mode==='approach'&&t.dist>RADIO_RANGE){
+    const hint='距离 '+radioName(t.st)+' '+(t.dist/200).toFixed(1)+' km，超出 5 km 呼叫范围';
+    showMsg(hint,2.5); radioShow(radioName(t.st),hint,true);
+    setTimeout(()=>{if(!radioPlaying)radioIdle();},1600); return;
+  }
+  t.st._called=true;
+  const cmd=t.st._radioCmd || radioCommandOf(t.st);
+  radioShow(radioName(t.st),cmd,true);
+  if(!t.st._radioPlayed){
+    /* 运行中首次呼叫：松开空格才播放进站/通过命令 */
+    t.st._radioPlayed=true;
+    radioSpeak(cmd,++radioToken);
+  }else{
+    /* 之后都是复诵：司机自己念，机器不再读，栏屏片刻后回暗 */
+    radioToken++;
+    setTimeout(()=>{ if(!radioPlaying) radioIdle(); },1800);
+  }
+}
+function radioSpeak(text,token){
+  radioPlaying=true;
+  let done=false;
+  const finish=()=>{
+    if(done||token!==radioToken) return;
+    done=true; radioPlaying=false; radioIdle();
+  };
+  const synth=window.speechSynthesis;
+  if(!synth||typeof SpeechSynthesisUtterance==='undefined'||audioMuted){
+    setTimeout(finish, Math.min(9000,1800+text.length*180)); return;
+  }
+  try{
+    synth.cancel();
+    const u=new SpeechSynthesisUtterance(radioSpeechText(text));
+    u.lang='zh-CN'; u.rate=0.92; u.pitch=1;
+    /* 优先挑系统自带的中文语音（仍是机器合成声，但比默认英文声读中文准） */
+    try{
+      const vs=synth.getVoices?synth.getVoices():[];
+      const zh=vs.find(v=>/zh[-_]?CN/i.test(v.lang)&&v.localService)||
+               vs.find(v=>/zh/i.test(v.lang));
+      if(zh) u.voice=zh;
+    }catch(e){}
+    u.onend=finish; u.onerror=finish;
+    synth.speak(u);
+  }catch(e){ setTimeout(finish,3000); }
+}
 
 function endGame(failed, reason){
   gameOver = true;
@@ -4645,8 +4799,9 @@ window.addEventListener('keydown',e=>{
   // 加速 / 制动（按住）
   if(k==='ArrowUp'||k==='w'||k==='W'){keys.accel=true;cancelCruise();e.preventDefault();return;}
   if(k==='ArrowDown'||k==='s'||k==='S'){keys.brake=true;cancelCruise();e.preventDefault();return;}
-  // 空格 / 回车：开门 / 关门（兼容旧习惯）
-  if(k===' '||k==='Enter'){onDoorButton();e.preventDefault();return;}
+  // 空格：长按 2 秒呼叫前方车站（松开触发）；短按仍开门/关门
+  if(k===' '){ if(!e.repeat) radioBeginHold(); e.preventDefault(); return; }
+  if(k==='Enter'){onDoorButton();e.preventDefault();return;}
 },{passive:false});
 
 window.addEventListener('keyup',e=>{
@@ -4654,10 +4809,17 @@ window.addEventListener('keyup',e=>{
   if(mapOpen||(appState==='HOME'&&currentPage==='map')) mapKeyUp(k);
   if(k==='ArrowUp'||k==='w'||k==='W')keys.accel=false;
   if(k==='ArrowDown'||k==='s'||k==='S')keys.brake=false;
+  if(k===' '){
+    if(radioHolding && !radioEndHold() && appState==='PLAYING' && !mapOpen) onDoorButton();
+    e.preventDefault();
+  }
 });
 
 // 切走窗口时松掉按键，避免回来油门还卡着
-window.addEventListener('blur',()=>{keys.accel=false;keys.brake=false;});
+window.addEventListener('blur',()=>{
+  keys.accel=false;keys.brake=false;
+  if(radioHolding){radioHolding=false;radioIdle();}
+});
 
 function bindHold(id,key){
   const el=document.getElementById(id);
@@ -4672,6 +4834,17 @@ function bindHold(id,key){
 }
 bindHold('btn-accel','accel');
 bindHold('btn-brake','brake');
+(function bindRadioHold(){
+  const el=document.getElementById('radio-bar'); if(!el) return;
+  const on=e=>{e.preventDefault();radioBeginHold();};
+  const off=e=>{e.preventDefault();if(radioHolding)radioEndHold();};
+  el.addEventListener('touchstart',on,{passive:false});
+  el.addEventListener('touchend',off,{passive:false});
+  el.addEventListener('touchcancel',off,{passive:false});
+  el.addEventListener('mousedown',on);
+  el.addEventListener('mouseup',off);
+  el.addEventListener('mouseleave',off);
+})();
 document.getElementById('btn-cruise').addEventListener('click',e=>{
   e.preventDefault();toggleCruise();
 });
@@ -5094,7 +5267,8 @@ function captureSnapshot(){
       name:st.name,center:st.center,big:isTe(st),cls:st.cls,selected:!!st.selected,stop:!!st.stop,
       arr:st.arr,dep:st.dep,track:st.track,
       houseSide:st.houseSide,houseW:st.houseW,houseD:st.houseD,houseH:st.houseH,
-      _cmdSent:!!st._cmdSent
+      _cmdSent:!!st._cmdSent,_called:!!st._called,_radioSettled:!!st._radioSettled,
+      _radioCmd:st._radioCmd||'',_radioPlayed:!!st._radioPlayed
     }))
   };
   sv.title=(sv.trainNo+'　'+sv.taskName).trim();
@@ -5147,6 +5321,7 @@ function restoreSnapshot(sv){
   startSignalGreenDelay=(sv.startSignalGreenDelay==null?-1:sv.startSignalGreenDelay);
   lastStoppedStation=sv.lastStation?(currentStations.find(x=>x.name===sv.lastStation)||null):null;
   checkStopLocked=false; gameOver=false; message=''; messageTimer=0;
+  radioHolding=false;radioToken++;radioPlaying=false;radioIdle();
   sideFollow=0; sideProgress=0; sideTarget=0;
   cancelCruise(); updateCruiseButton(); updatePantographButton();
   sigAnnounced.clear();
@@ -5239,7 +5414,7 @@ function startGame(){
       name:e.name,center:def.center,big:isTe(def),cls:def.cls,capHalf:!!def.capHalf,
       selected:true,stop:!!e.stop,techStop:!!e.techStop,
       arr:e.arr,dep:e.dep,track:e.track||1,
-      _cmdSent:false,
+      _cmdSent:false,_called:false,_radioSettled:false,_radioCmd:'',_radioPlayed:false,
       _single:def._single,_side:def._side,_singleEndpoint:!!def._singleEndpoint,
       houseSide:def.houseSide,houseW:def.houseW,
       houseD:def.houseD,houseH:def.houseH
@@ -5258,6 +5433,7 @@ function startGame(){
   speed=0;throttle=0;elapsed=0;score=0;
   gameOver=false;
   message='';messageTimer=0;
+  radioHolding=false;radioToken++;radioPlaying=false;radioIdle();
   doorAnimProgress=0;boardingTimer=0;boardingEndMin=0;
   headlightOn=false;
   pantographUp=false;          // 出生在始发站侧线，受电弓默认降下，需按 P 升弓
@@ -5273,8 +5449,9 @@ function startGame(){
   const depMin=schedAbsMin(candidate.dep, gameTimeMin);   // 跨零点安全
   if(gameTimeMin>=depMin){
     gameState='READY';
-    showMsg(`客车${trainNo} ${candidate.name} ${getTrackNo(candidate,direction)}道出站信号好了`+
-      (dispatchSuffix(candidate)||'，可以开车'),8);
+    const cmd=`客车${trainNo} ${radioName(candidate)} ${getTrackNo(candidate,direction)}道出站信号好了`+
+      (dispatchSuffix(candidate)||'，可以开车');
+    radioBroadcast(candidate,cmd);
   }else{
     gameState='WAITING';
     showMsg(`出生在${candidate.name}侧线，等待发车时间 ${minToStr(depMin)}`,12);
