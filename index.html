@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1211-2000</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1213-1300</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -266,7 +266,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1211-2000</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1213-1300</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -640,8 +640,11 @@ function updateSignalChangeAlarm(){
     if(d > 4000) { if(key in signalAspectPrev) delete signalAspectPrev[key]; continue; } // 过远的信号不报警
     const disp = getDisplaySignalState(sig);
     const prev = signalAspectPrev[key];
-    if(prev === undefined){ signalAspectPrev[key] = disp; continue; }   // 首次见到：静默记录
+    if(prev === undefined){ signalAspectPrev[key] = disp;
+      if(disp==='greenYellow') tryYellowTempLimit();   // 绿黄灯：概率触发临时限速
+      continue; }
     if(disp !== prev){
+      if(disp==='greenYellow' && SIGNAL_RANK[disp]>(SIGNAL_RANK[prev]??0)) tryYellowTempLimit();
       const rNew = SIGNAL_RANK[disp] ?? 0, rOld = SIGNAL_RANK[prev] ?? 0;
       if(rNew > rOld && !audioMuted && audioUnlocked){
         // 信号降级（突变）：鸣示新显示的声音 + 提示
@@ -1051,6 +1054,12 @@ function getLimitAt(s){
     // 仅 180 度弯道限速；90 度弯道不再限速（lim180 只对 180 度弧段为 true）
     if(seg.type==='a'&&seg.lim180&&s>=seg.s0&&s<=seg.s1){lim=Math.min(lim,80);break;}
   }
+  /* 临时限速调度命令：播报后（phase>=1）在 fromSt→toSt 区间内生效 */
+  if(tempLimit && tempLimit.phase>=1 && tempLimit.fromSt && tempLimit.toSt){
+    const s0=Math.min(tempLimit.fromSt.center,tempLimit.toSt.center);
+    const s1=Math.max(tempLimit.fromSt.center,tempLimit.toSt.center);
+    if(s>=s0 && s<=s1) lim=Math.min(lim,tempLimit.limit);
+  }
 
   // 只看已越过的信号机：过了才限速，不再提前制动
   const allSigs=getAllSignalPositions();
@@ -1305,6 +1314,14 @@ function buildCompositeLine(task){
       for(let i=0;i<geo.length;i++) if(geo[i].obj===obj) return assigned[i];
       return {curve:'none',at:undefined};
     };
+    /* ★ 交界站被下一段跳过(pushStart=1)，但它【驶出这个站】的弯道属于下一段，
+       必须把下一段首站的 curveAfter/curveAt 写回交界站；否则枢纽弯道被吞，
+       后续所有区间的朝向/位置连锁错位（长任务=多段经由时尤其明显）。 */
+    if(!firstSeg && out.length){
+      const jc=curveOf(ord[0]);
+      out[out.length-1].curveAfter=jc.curve;
+      out[out.length-1].curveAt=jc.at;
+    }
     for(let j=pushStart;j<ord.length;j++){
       const s=ord[j];
       const cInfo=curveOf(s);
@@ -1481,6 +1498,10 @@ let message='',messageTimer=0;
 /* 无线电联控：长按空格 2 秒呼叫前方车站；按下的瞬间点亮，朗读时保持点亮 */
 let radioHolding=false,radioHoldStart=0;
 let radioLit=false,radioStation='--',radioMsg='',radioPlaying=false,radioToken=0;
+/* 临时限速调度命令：绿黄灯概率触发 / 虚拟前车前方≥30km 触发。
+   phase: 0=已设定待播报, 1=已播报待复诵, 2=已复诵生效中。
+   fromSt/toSt 为 currentStations 里的站对象引用。 */
+let tempLimit=null, tempLimitFiredYellow=false, tempLimitFiredVirt=false;
 let checkStopLocked=false;
 let gameState='DRIVING';
 let doorAnimProgress=0,boardingTimer=0;
@@ -1694,6 +1715,9 @@ function findNextLimitChange(){
 
   // 候选事件位置：先加静态缓存（区间边界 + 180°弯道起止），再加前方信号机位置
   const events = LIMIT_EVENTS.slice();
+  if(tempLimit && tempLimit.phase>=1 && tempLimit.fromSt && tempLimit.toSt){
+    events.push(tempLimit.fromSt.center, tempLimit.toSt.center);
+  }
   for(const sig of getAllSignalPositions()){
     if(isPassStationStartSig(sig)) continue;
     const d = (sig.pos - here) * dir;
@@ -2639,9 +2663,18 @@ function virtTrainPos(t){
   return stops[stops.length-1].center;                          // 终到后停在终到站
 }
 
-// 虚拟前车相对己车的纵向距离（km）：>0 表示虚拟前车在己车后方（己车超前计划）
+/* 虚拟前车的“显示位置”比按时刻表推算的“实际位置”前移 5km，用于抑制晚点：
+   参照点前移后，己车相对它更少处于“超前”状态，前方信号降级的 10/20km 阈值
+   更难触发，列车可以放开跑以赶点。HUD 与信号预警都用这个前移后的位置。 */
+const VIRT_ADVANCE_KM = 5;
+const VIRT_ADVANCE = VIRT_ADVANCE_KM/KM_PER_M;   // 世界单位 = 1000
+function virtTrainPosDisplay(t){
+  return virtTrainPos(t) + VIRT_ADVANCE*dirSign();
+}
+
+// 虚拟前车相对己车的纵向距离（世界单位）：>0 表示虚拟前车在己车后方（己车超前计划）
 function virtBehindKm(){
-  const vp=virtTrainPos(gameTimeMin);
+  const vp=virtTrainPosDisplay(gameTimeMin);      // 用前移 5km 后的显示位置判定预警
   return (trainPos-vp)*dirSign();
 }
 
@@ -4149,6 +4182,7 @@ function checkStop(){
 
     if(st.techStop){
       // 技停：不办理客运业务，不开门，直接等待开车时间后离站
+      if(st._hiddenTech) st._depOverride=gameTimeMin+2;   // 临时限速终止站：停稳后 2 分钟开车
       showMsg(`${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分（${st.name} 技停，不停车办理客运）`+miss,6);
       gameState='WAITING';
     }else{
@@ -4257,7 +4291,7 @@ function checkDeparture(){
   if(gameState!=='WAITING')return;
   const st=lastStoppedStation;
   if(!st)return;
-  const depMin=schedAbsMin(st.dep, gameTimeMin);   // 跨零点安全
+  const depMin=(st._hiddenTech && st._depOverride!=null)?st._depOverride:schedAbsMin(st.dep, gameTimeMin);   // 隐藏技停：停稳后 2 分钟开车
   if(gameTimeMin>=depMin-SIGNAL_LEAD_MIN){
     gameState='READY';
     const track=getTrackNo(st,direction);
@@ -4336,7 +4370,7 @@ const RADIO_RANGE_KM=5, RADIO_RANGE=RADIO_RANGE_KM*200;   // 5km = 1000 世界�
 function radioCommandOf(st){
   if(!st) return '';
   const track=getTrackNo(st,direction);
-  const action=st.stop?'停车':'通过';
+  const action=st._hiddenTech?'侧线停车':(st.stop?'停车':'通过');
   return `客车${trainNo} ${radioName(st)} ${track}道${action}`+
     (action==='通过'?dispatchSuffix(st):'');
 }
@@ -4380,9 +4414,20 @@ function radioCall(){
     t.st._radioPlayed=true;
     radioSpeak(cmd,++radioToken);
   }else{
-    /* 之后都是复诵：司机自己念，机器不再读，栏屏片刻后回暗 */
-    radioToken++;
-    setTimeout(()=>{ if(!radioPlaying) radioIdle(); },1800);
+    /* 复诵分支 */
+    if(tempLimit && tempLimit.phase===0 && t.st===tempLimit.fromSt){
+      /* 刚复诵完起始站通过命令 → 播报限速调度命令，进入待复诵 */
+      tempLimitAnnounce();
+    }else if(tempLimit && tempLimit.phase===1 && t.st===tempLimit.fromSt){
+      /* 复诵限速调度命令：司机自己念，机器不再读，栏屏片刻后回暗 */
+      tempLimit.phase=2;
+      radioShow(radioName(t.st),tempLimit.text,true);
+      radioToken++;
+      setTimeout(()=>{ if(!radioPlaying) radioIdle(); },1800);
+    }else{
+      radioToken++;
+      setTimeout(()=>{ if(!radioPlaying) radioIdle(); },1800);
+    }
   }
 }
 function radioSpeak(text,token){
@@ -4410,6 +4455,94 @@ function radioSpeak(text,token){
     u.onend=finish; u.onerror=finish;
     synth.speak(u);
   }catch(e){ setTimeout(finish,3000); }
+}
+
+
+/* ===== 临时限速调度命令 ===== */
+function tempLimitCmdNo(){ return 10000+Math.floor(Math.random()*10000); }  // 1 开头五位
+function tempLimitText(from,to,limit,no){
+  return `调度命令${no}号，客车${trainNo}，${radioName(from)}至${radioName(to)}间限速${limit}公里运行`;
+}
+/* 触发区间的最高运行速度：取线路区间限速与车种限速的较小者 */
+function tempLimitTopSpeed(from,to){
+  const mid=(from.center+to.center)/2;
+  const lineV=getLineLimitAt(mid);
+  const trainV=getTrainLimit(trainNo);
+  return Math.min(lineV||999, trainV||999);
+}
+/* 设定一条临时限速：from→to 区间；播报后生效。techStopEnd=终止站改隐藏技停 */
+function tempLimitSet(from,to,techStopEnd){
+  if(!from||!to) return false;
+  const v=tempLimitTopSpeed(from,to);
+  const limit = v>=140?80 : (v<=120?60:70);
+  tempLimit={fromSt:from,toSt:to,limit:limit,cmdNo:tempLimitCmdNo(),
+    text:'',phase:0,techStopEnd:!!techStopEnd};
+  tempLimit.text=tempLimitText(from,to,limit,tempLimit.cmdNo);
+  if(techStopEnd){
+    // 隐藏技停：按时刻表不显示、侧线停车、停稳后 2 分钟开车
+    to._hiddenTech=true; to.stop=true; to.techStop=true; to._depOverride=null;
+  }
+  return true;
+}
+/* 前方还没越过的站，按行车顺序 */
+function tempLimitAheadStations(){
+  const out=[];
+  for(const s of currentStations) if(s.selected) out.push(s);
+  return out;
+}
+/* 前方通过站（未办客） */
+function tempLimitAheadPassStations(){
+  return tempLimitAheadStations().filter(s=>!s.stop);
+}
+/* 当前位置到下一停靠站之间隔了几个区间（用前方未越过的站数近似） */
+function tempLimitIntervalsToNextStop(){
+  const ns=nextStoppingStation(); if(!ns) return 0;
+  let n=0;
+  for(const s of currentStations){ if(s===ns) break; if(s.selected) n++; }
+  return n;
+}
+/* 绿黄灯降级触发：距下一停靠站>5区间时 30%第3→4通过站 / 30%第2→3通过站 / 40%不限速 */
+function tryYellowTempLimit(){
+  if(tempLimit||tempLimitFiredYellow) return;
+  if(tempLimitIntervalsToNextStop()<=5) return;
+  tempLimitFiredYellow=true;                 // 本次任务只判定一次
+  const ahead=tempLimitAheadPassStations();
+  const r=Math.random();
+  if(r<0.30 && ahead.length>=4) tempLimitSet(ahead[2],ahead[3],false);
+  else if(r<0.60 && ahead.length>=3) tempLimitSet(ahead[1],ahead[2],false);
+}
+/* 虚拟前车在前方≥30km：立即触发 本站→前方站 限速60，终止站改隐藏技停 */
+function tryVirtTempLimit(){
+  if(tempLimit||tempLimitFiredVirt) return;
+  const aheadKm=(virtTrainPosDisplay(gameTimeMin)-trainPos)*dirSign()*KM_PER_M;
+  if(aheadKm<30) return;
+  const from=nextStopStation();
+  if(!from) return;
+  const idx=currentStations.indexOf(from);
+  const to=currentStations[idx+1]||null;
+  if(!to) return;
+  tempLimitFiredVirt=true;
+  if(tempLimitSet(from,to,true)){
+    tempLimit.limit=60;                              // 该场景固定限速60
+    tempLimit.text=tempLimitText(from,to,60,tempLimit.cmdNo);
+  }
+}
+/* 播报限速调度命令（进入待复诵 phase=1） */
+function tempLimitAnnounce(){
+  if(!tempLimit || tempLimit.phase!==0) return;
+  tempLimit.phase=1;
+  radioShow(tempLimit.fromSt?radioName(tempLimit.fromSt):'--',tempLimit.text,true);
+  radioSpeak(tempLimit.text,++radioToken);
+  showMsg(tempLimit.text,6);
+}
+/* 通过限速终止站后解除 */
+function tempLimitReleaseIfPassed(){
+  if(!tempLimit || tempLimit.phase<1 || !tempLimit.toSt) return;
+  if((trainPos-tempLimit.toSt.center)*dirSign()>STOP_MARKER_OFF){
+    tempLimit=null;
+    radioIdle();
+    showMsg('已通过限速区段，限速解除',3);
+  }
 }
 
 function endGame(failed, reason){
@@ -4751,9 +4884,15 @@ function render(){
     }
   }
 
+  // 临时限速调度命令：显示当前区间限速与复诵阶段
+  if(tempLimit && tempLimit.phase>=1){
+    const segName=(tempLimit.fromSt&&tempLimit.toSt)?(tempLimit.fromSt.name+'→'+tempLimit.toSt.name):'';
+    const ph=tempLimit.phase===1?'待复诵':'已复诵';
+    infoHtml += '<br>临时限速 '+segName+' '+tempLimit.limit+' km/h（'+ph+'）';
+  }
   // 虚拟前车距离：只显示与这个不可见参照点的纵向距离（前 / 后）
   if(currentStations && currentStations.length>=1){
-    const vp=virtTrainPos(gameTimeMin);
+    const vp=virtTrainPosDisplay(gameTimeMin);     // 前移 5km 后的显示位置
     const gap=(vp-trainPos)*dirSign();              // >0 前车在前，<0 前车在后
     const where=gap>=0?'前':'后';
     infoHtml += '<br>虚拟前车：'+where+' '+dispKm(Math.abs(gap)).toFixed(1)+' km';
@@ -5148,7 +5287,7 @@ function buildTimetablePanel(){
   if(!box)return;
   box.innerHTML=''; ttRows=[]; _ttNow=null;
   const list=[];
-  for(const s of currentStations) if(s.stop) list.push(s);   // 始终按经由 from→to 正向排列
+  for(const s of currentStations) if(s.stop && !s._hiddenTech) list.push(s);   // 隐藏技停不在时刻表显示
   for(let i=0;i<list.length;i++){
     const s=list[i];
     const row=document.createElement('div');
@@ -5263,12 +5402,17 @@ function captureSnapshot(){
     startSignalGreenDelay:startSignalGreenDelay,
     lastStation:lastStoppedStation?lastStoppedStation.name:null,
     nextStation:ns?ns.name:null,
+    tempLimit: tempLimit?{from:tempLimit.fromSt&&tempLimit.fromSt.name,to:tempLimit.toSt&&tempLimit.toSt.name,
+      limit:tempLimit.limit,cmdNo:tempLimit.cmdNo,text:tempLimit.text,phase:tempLimit.phase,
+      techStopEnd:!!tempLimit.techStopEnd}:null,
+    tempLimitFiredYellow:!!tempLimitFiredYellow, tempLimitFiredVirt:!!tempLimitFiredVirt,
     stations:currentStations.map(st=>({
       name:st.name,center:st.center,big:isTe(st),cls:st.cls,selected:!!st.selected,stop:!!st.stop,
       arr:st.arr,dep:st.dep,track:st.track,
       houseSide:st.houseSide,houseW:st.houseW,houseD:st.houseD,houseH:st.houseH,
       _cmdSent:!!st._cmdSent,_called:!!st._called,_radioSettled:!!st._radioSettled,
-      _radioCmd:st._radioCmd||'',_radioPlayed:!!st._radioPlayed
+      _radioCmd:st._radioCmd||'',_radioPlayed:!!st._radioPlayed,
+      _hiddenTech:!!st._hiddenTech,_depOverride:(st._depOverride==null?null:st._depOverride)
     }))
   };
   sv.title=(sv.trainNo+'　'+sv.taskName).trim();
@@ -5322,6 +5466,15 @@ function restoreSnapshot(sv){
   lastStoppedStation=sv.lastStation?(currentStations.find(x=>x.name===sv.lastStation)||null):null;
   checkStopLocked=false; gameOver=false; message=''; messageTimer=0;
   radioHolding=false;radioToken++;radioPlaying=false;radioIdle();
+  /* 临时限速状态还原：站对象用名字在当前 currentStations 里找回 */
+  tempLimitFiredYellow=!!sv.tempLimitFiredYellow; tempLimitFiredVirt=!!sv.tempLimitFiredVirt;
+  tempLimit=null;
+  if(sv.tempLimit){
+    const f=currentStations.find(x=>x.name===sv.tempLimit.from)||null;
+    const t=currentStations.find(x=>x.name===sv.tempLimit.to)||null;
+    tempLimit={fromSt:f,toSt:t,limit:sv.tempLimit.limit,cmdNo:sv.tempLimit.cmdNo,
+      text:sv.tempLimit.text,phase:sv.tempLimit.phase||0,techStopEnd:!!sv.tempLimit.techStopEnd};
+  }
   sideFollow=0; sideProgress=0; sideTarget=0;
   cancelCruise(); updateCruiseButton(); updatePantographButton();
   sigAnnounced.clear();
@@ -5415,6 +5568,7 @@ function startGame(){
       selected:true,stop:!!e.stop,techStop:!!e.techStop,
       arr:e.arr,dep:e.dep,track:e.track||1,
       _cmdSent:false,_called:false,_radioSettled:false,_radioCmd:'',_radioPlayed:false,
+      _hiddenTech:false,_depOverride:null,
       _single:def._single,_side:def._side,_singleEndpoint:!!def._singleEndpoint,
       houseSide:def.houseSide,houseW:def.houseW,
       houseD:def.houseD,houseH:def.houseH
@@ -5434,6 +5588,7 @@ function startGame(){
   gameOver=false;
   message='';messageTimer=0;
   radioHolding=false;radioToken++;radioPlaying=false;radioIdle();
+  tempLimit=null; tempLimitFiredYellow=false; tempLimitFiredVirt=false;
   doorAnimProgress=0;boardingTimer=0;boardingEndMin=0;
   headlightOn=false;
   pantographUp=false;          // 出生在始发站侧线，受电弓默认降下，需按 P 升弓
@@ -6660,6 +6815,8 @@ function loop(t){
     checkStartSignalDelay(dt);
     announceSignalAudio();
     updateSignalChangeAlarm();
+    tryVirtTempLimit();          // 虚拟前车在前方≥30km：立即触发限速60 + 隐藏技停
+    tempLimitReleaseIfPassed();  // 通过限速终止站后解除
   }
   updateCamera(dt);
   if(messageTimer>0)messageTimer-=dt;
@@ -8182,6 +8339,35 @@ function mapWarpOf(lay, mainKey){
   };
 }
 
+/* 每条线路自身用【它在任务里的两个站】做相似变换：同一条线的地图弯道与 3D 弯道
+   同形同向；不能用 mapFrameOf 的全局相似 + 锚点残差 IDW——跨线任务里后段线的方向
+   与前段不同（如北京南→北京是掉头 R180，北京→北京东在地图上却朝东），残差会把
+   整片弯心拉到乱七八糟的位置。没凑够两个任务站才退回全局 mapWarpOf。 */
+function mapLineFrameOf(lay, mainKey, L){
+  const base=mapWarpOf(lay,mainKey);
+  if(!base||!L||!Array.isArray(L.stations)) return base;
+  const pts=[];
+  for(const st of L.stations){
+    const d=STATION_DEFS.find(x=>String(x.name||'').trim()===String(st.name||'').trim());
+    if(!d) continue;
+    const w=centerLine(d.center); if(!w) continue;
+    pts.push({mx:st.x,my:st.y,wx:w.x,wz:w.z});
+  }
+  if(pts.length<2) return base;
+  let A=pts[0],B=pts[1],best=-1;
+  for(let i=0;i<pts.length;i++)for(let j=i+1;j<pts.length;j++){
+    const dd=Math.hypot(pts[i].mx-pts[j].mx,pts[i].my-pts[j].my);
+    if(dd>best){best=dd;A=pts[i];B=pts[j];}
+  }
+  if(best<0.05) return base;
+  const ux=B.mx-A.mx, uy=-(B.my-A.my), tx=B.wx-A.wx, tz=B.wz-A.wz;
+  const d2=ux*ux+uy*uy; if(d2<1e-9) return base;
+  const mr=(tx*ux+tz*uy)/d2, mi=(tz*ux-tx*uy)/d2;
+  return (x,y)=>{
+    const dx=x-A.mx, dy=-(y-A.my);
+    return {x:A.wx+dx*mr-dy*mi, z:A.wz+dx*mi+dy*mr};
+  };
+}
 function buildBranches(){
   /* 用户 2026-11-26：地图就是唯一标准 —— 不再做“枢纽站焊接 / 锚站 / 上一站汇入”
      那套判断，直接把当前地图布局里的每条线路按【地图坐标】摆进 3D。
@@ -8194,8 +8380,8 @@ function buildBranches(){
   const mainKey=via.length?via[0].lineId:'';
   try{
     const lay=buildMapLayout(MAP_SEL, [], mainKey);
-    const frame=mapWarpOf(lay,mainKey);
-    if(frame){
+    const baseWarp=mapWarpOf(lay,mainKey);
+    if(baseWarp){
       /* 每条线只画一次：经由线（含主线）被复合线路占用 [from,to] 区间，
          只补画两侧剩下的部分；其余线路整条画。 */
       const viaMap={};
@@ -8208,7 +8394,7 @@ function buildBranches(){
       for(const L of (lay.lines||[])){
         const v=viaMap[L.key];
         if(!v){
-          const br=makeFreeBranch(L,frame,L.key);
+          const br=makeFreeBranch(L,mapLineFrameOf(lay,mainKey,L),L.key);
           if(br) list.push(br);
           continue;
         }
@@ -8216,14 +8402,14 @@ function buildBranches(){
         const fi=sts.findIndex(x=>String(x.name||'').trim()===String(v.from||'').trim());
         const ti=sts.findIndex(x=>String(x.name||'').trim()===String(v.to||'').trim());
         if(fi<0||ti<0){                        // 站名对不上就整条画（宁多勿少）
-          const br=makeFreeBranch(L,frame,L.key);
+          const br=makeFreeBranch(L,mapLineFrameOf(lay,mainKey,L),L.key);
           if(br) list.push(br);
           continue;
         }
         const cA=sts[Math.min(fi,ti)].cum, cB=sts[Math.max(fi,ti)].cum;
         const skip=new Set([String(v.from||'').trim(),String(v.to||'').trim()]);
-        const loBr=cut(makeFreeBranch(L,frame,L.key+'#lo',0,cA),skip);
-        const hiBr=cut(makeFreeBranch(L,frame,L.key+'#hi',cB,sts[sts.length-1].cum),skip);
+        const loBr=cut(makeFreeBranch(L,mapLineFrameOf(lay,mainKey,L),L.key+'#lo',0,cA),skip);
+        const hiBr=cut(makeFreeBranch(L,mapLineFrameOf(lay,mainKey,L),L.key+'#hi',cB,sts[sts.length-1].cum),skip);
         if(loBr) list.push(loBr);
         if(hiBr) list.push(hiBr);
       }
