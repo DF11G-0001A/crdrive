@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1213-1300</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1213-1355</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -266,7 +266,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1213-1300</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1213-1355</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -5407,7 +5407,8 @@ function captureSnapshot(){
       techStopEnd:!!tempLimit.techStopEnd}:null,
     tempLimitFiredYellow:!!tempLimitFiredYellow, tempLimitFiredVirt:!!tempLimitFiredVirt,
     stations:currentStations.map(st=>({
-      name:st.name,center:st.center,big:isTe(st),cls:st.cls,selected:!!st.selected,stop:!!st.stop,
+      name:st.name,center:st.center,big:isTe(st),cls:st.cls,capHalf:!!st.capHalf,
+      selected:!!st.selected,stop:!!st.stop,
       arr:st.arr,dep:st.dep,track:st.track,
       houseSide:st.houseSide,houseW:st.houseW,houseD:st.houseD,houseH:st.houseH,
       _cmdSent:!!st._cmdSent,_called:!!st._called,_radioSettled:!!st._radioSettled,
@@ -5452,6 +5453,7 @@ function restoreSnapshot(sv){
   currentStations=sv.stations.map(s=>{
     const def=STATION_DEFS.find(d=>d.name===s.name);
     return Object.assign({},s,{center:def?def.center:s.center,
+      capHalf:(s.capHalf!=null)?!!s.capHalf:(def?!!def.capHalf:false),
       _singleEndpoint:def?!!def._singleEndpoint:!!s._singleEndpoint});
   });
   trainPos=sv.trainPos; speed=sv.speed||0; throttle=0;
