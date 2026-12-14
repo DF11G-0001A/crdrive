@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1213-1355</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1213-1605</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -266,7 +266,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1213-1355</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1213-1605</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -1755,10 +1755,41 @@ function buildScenery(){
     for(const st of STATION_DEFS){if(Math.abs(s-st.center)<220){inSt=true;break;}}
     if(inSt){s+=30;continue;}
     const side=Math.random()<0.5?-1:1;
-    // 山区：只有树和山，不放房子 / 高楼
+    /* 山区：默认只有树和山；但四等及以上车站（te/1/2/3/4）附近仍要放城镇布景，
+       与山地地形不冲突——山地不排斥房屋，只是野外没有。
+       三/四等 → 普通房屋；一/二等、特等 → 高楼 + 房屋。 */
     if(terrainAt(s)==='mountain'){
-      SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
-      s+=7+Math.random()*13;
+      const r=Math.random();
+      const townRank=nearTallTownRank(s);         // 附近四等及以上站的最高等级（rank 越小越高），无则 null
+      if(townRank!==null && townRank<=2){
+        // 一等/二等/特等：树 + 房屋 + 高楼
+        if(r<0.45){
+          SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
+          s+=7+Math.random()*13;
+        }else if(r<0.72){
+          SCENERY.push({type:'house',s,side,offset:20+Math.random()*45,
+            w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
+          s+=15+Math.random()*22;
+        }else{
+          SCENERY.push({type:'cityBuilding',s,side,offset:18+Math.random()*80,
+            w:8+Math.random()*10,h:18+Math.random()*35,d:8+Math.random()*10});
+          s+=22+Math.random()*28;
+        }
+      }else if(townRank!==null && townRank<=4){
+        // 三等/四等：树 + 普通房屋（不放高楼）
+        if(r<0.62){
+          SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
+          s+=7+Math.random()*13;
+        }else{
+          SCENERY.push({type:'house',s,side,offset:20+Math.random()*50,
+            w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
+          s+=15+Math.random()*22;
+        }
+      }else{
+        // 五等站 / 野外山地：只有树和山
+        SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
+        s+=7+Math.random()*13;
+      }
       continue;
     }
     // 四等及以上车站附近才可能有灰色高楼房
@@ -1797,13 +1828,18 @@ function stationRank(cls){
   const n=parseInt(cls,10);
   return isNaN(n)?5:n;
 }
-// 灰色高楼房只在四等及以上（te/1/2/3/4）车站附近出现，五等站与野外没有
-function nearTallTownStation(s){
+/* 返回 s 附近（700 世界单位）四等及以上车站里的最高等级 rank（越小越高），没有则 null。
+   山地陆地布景和平原高楼判定共用同一规则，保证"山地不排斥城镇"。 */
+function nearTallTownRank(s){
+  let best=null;
   for(const st of STATION_DEFS){
-    if(stationRank(clsOf(st))<=4 && Math.abs(s-st.center)<700) return true;
+    const rk=stationRank(clsOf(st));
+    if(rk<=4 && Math.abs(s-st.center)<700 && (best===null||rk<best)) best=rk;
   }
-  return false;
+  return best;
 }
+// 灰色高楼房只在四等及以上（te/1/2/3/4）车站附近出现，五等站与野外没有
+function nearTallTownStation(s){ return nearTallTownRank(s)!==null; }
 
 // ============ 地形系统：区间着色 / 山地 / 隧道 ============
 let _inTunnel=false;    // 当前是否处于隧道内（用于隧道内变暗）
