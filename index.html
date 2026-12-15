@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1213-1605</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1214-1820</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -266,7 +266,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1213-1605</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1214-1820</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -9755,6 +9755,19 @@ function taskViaKm(task){
   }
   return sum;
 }
+/* 任务计划时长 = 终点站【图定到达】 − 始发站【图定发车】（用户 2026-12-14）。
+   与里程口径一致，直接取任务时刻表，不受实际驾驶快慢 / 读档 / 跨任务影响；
+   到点早于开点即跨零点，加一天。取时刻表里第一个 / 最后一个停靠站。 */
+function taskScheduleDuration(task){
+  const sched=(task&&task.schedule)||[];
+  let first=null,last=null;
+  for(const st of sched){ if(st.stop){ if(!first)first=st; last=st; } }
+  if(!first||!last) return 0;
+  const a=hhmmToMin(first.dep!=null?first.dep:first.arr);
+  let b=hhmmToMin(last.arr!=null?last.arr:last.dep);
+  if(b<a) b+=1440;                              // 跨日：次日到点
+  return b-a;
+}
 function profileBeginRun(){
   runInfo.taskKey=currentTaskKey||'';
   runInfo.startMin=gameTimeMin;
@@ -9786,14 +9799,9 @@ function profileRecordRun(failed){
   /* 里程：按经由起止站里程差重算（用户口径），拿不到才用开局缓存 */
   let km=taskViaKm(TASKS[currentTaskKey]);
   if(!(km>0)) km=(runInfo.taskKey===currentTaskKey)?runInfo.taskKm:0;
-  /* 时长：起点必须属于本次任务；不属于就退回"本任务计划起点"，
-     绝不让负数被夹成 0、也不让跨任务串账 */
-  let base=runInfo.startMin;
-  if(runInfo.taskKey!==currentTaskKey){
-    const st=(currentStations||[]).find(s=>s.stop);
-    base=st?hhmmToMin(st.arr):gameTimeMin;
-  }
-  let dur=gameTimeMin-base;
+  /* 时长按用户口径：终点站图定到达 − 始发站图定发车（含跨日），
+     与里程一样取自任务时刻表，不受实际驾驶快慢 / 读档影响。 */
+  let dur=taskScheduleDuration(TASKS[currentTaskKey]);
   if(!isFinite(dur)||dur<0) dur=0;
   const gained=Math.max(0, Math.round(score||0));
   PROFILE.exp += gained;
