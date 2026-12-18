@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1214-1820</title>
+<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1215-2055</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -266,7 +266,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1214-1820</div>
+<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1215-2055</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -1868,6 +1868,25 @@ function isArcAt(s){ for(const seg of SEGMENTS){ if(seg.type==='a' && s>=seg.s0 
 // 车站范围内不生成山峦/隧道
 function isStationZone(s){ for(const st of STATION_DEFS){ if(Math.abs(s-st.center)<SW_OUT_END+30) return true; } return false; }
 function clearForTerrain(s){ return !isStationZone(s) && !isArcAt(s); }
+/* 枢纽站：站名在【多条线路】中出现（跨线路同名站）。不依赖地图布局，
+   在 buildTerrain 时即可判定。枢纽站相邻区间不生成山/隧道，保持城市视野开阔。 */
+function isHubStationByName(name){
+  const nm=String(name||'').trim(); if(!nm) return false;
+  let n=0;
+  for(const k in LINES){
+    const ln=LINES[k];
+    if(ln && Array.isArray(ln.stations) &&
+       ln.stations.some(st=>String(st.name||'').trim()===nm)){
+      n++; if(n>=2) return true;
+    }
+  }
+  return false;
+}
+/* 区间 idx 对应 STATION_DEFS[idx]→[idx+1]；只要一端是枢纽站就整段不生成山 */
+function intervalAdjacentHub(idx){
+  const a=STATION_DEFS[idx], b=STATION_DEFS[idx+1];
+  return !!(a&&isHubStationByName(a.name)) || !!(b&&isHubStationByName(b.name));
+}
 function inAnyTunnel(s){ for(const tn of TUNNELS){ if(s>=tn.sA && s<=tn.sB) return true; } return false; }
 
 const TERRAIN_GREEN=[108,148,78], TERRAIN_YELLOW=[178,158,100];
@@ -1876,9 +1895,11 @@ const TERRAIN_GREEN=[108,148,78], TERRAIN_YELLOW=[178,158,100];
 function buildTerrain(){
   TUNNELS.length=0; MOUNTAINS.length=0;
   if(TRACK_END<500) return;
-  // 隧道：仅在山地区间内生成（一整座大山横跨线路），非车站、非道岔处
-  for(const iv of INTERVALS){
+  // 隧道：仅在山地区间内生成（一整座大山横跨线路），非车站、非道岔处；枢纽站相邻区间不放
+  for(let ii=0;ii<INTERVALS.length;ii++){
+    const iv=INTERVALS[ii];
     if(iv.terrain!=='mountain') continue;          // 平原 / 其它地形不放隧道
+    if(intervalAdjacentHub(ii)) continue;          // 枢纽站相邻区间不生成山
     let s=iv.s0+180;
     while(s<iv.s1-200){
       if(Math.random()<0.5){ s+=220; continue; }
@@ -1906,8 +1927,10 @@ function buildTerrain(){
     {o0:230,o1:520, h0:32,h1:74, l0:170,l1:340,step:115,dens:0.86},
     {o0:108,o1:235, h0:16,h1:42, l0:100,l1:215,step:85, dens:0.76}
   ];
-  for(const iv of INTERVALS){
+  for(let ii=0;ii<INTERVALS.length;ii++){
+    const iv=INTERVALS[ii];
     if(iv.terrain!=='mountain') continue;
+    if(intervalAdjacentHub(ii)) continue;          // 枢纽站相邻区间不生成山
     for(const L of LAYERS){
       for(let ms=iv.s0+60; ms<iv.s1-60; ms+=L.step){
         if(!clearForTerrain(ms)) continue;
@@ -5444,7 +5467,7 @@ function captureSnapshot(){
     tempLimitFiredYellow:!!tempLimitFiredYellow, tempLimitFiredVirt:!!tempLimitFiredVirt,
     stations:currentStations.map(st=>({
       name:st.name,center:st.center,big:isTe(st),cls:st.cls,capHalf:!!st.capHalf,
-      selected:!!st.selected,stop:!!st.stop,
+      selected:!!st.selected,stop:!!st.stop,techStop:!!st.techStop,
       arr:st.arr,dep:st.dep,track:st.track,
       houseSide:st.houseSide,houseW:st.houseW,houseD:st.houseD,houseH:st.houseH,
       _cmdSent:!!st._cmdSent,_called:!!st._called,_radioSettled:!!st._radioSettled,
@@ -5488,7 +5511,9 @@ function restoreSnapshot(sv){
   direction=sv.direction||task.direction||'down';
   currentStations=sv.stations.map(s=>{
     const def=STATION_DEFS.find(d=>d.name===s.name);
+    const sch=(task.schedule||[]).find(e=>String(e.name||'').trim()===String(s.name||'').trim());
     return Object.assign({},s,{center:def?def.center:s.center,
+      techStop:(s.techStop!=null)?!!s.techStop:(sch?!!sch.techStop:false),
       capHalf:(s.capHalf!=null)?!!s.capHalf:(def?!!def.capHalf:false),
       _singleEndpoint:def?!!def._singleEndpoint:!!s._singleEndpoint});
   });
