@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.6.7 · BUILD 1219-1335</title>
+<title>中国铁路模拟驾驶 v0.6.8 · BUILD 1219-1448</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -21,7 +21,8 @@
      v0.6.4：水系区间限定 0.2–2km；拖选时在绿线旁实时显示长度（越界标红）
      v0.6.5：地图导出同步水系；水系最短放宽到 0.1km；存档恢复保留全部水系
      v0.6.6：修复右键选点位置偏移——选点改沿实际路径并用 cum↔原始km 双向转换，与标识绘制对齐
-     v0.6.7：右键须落在白线附近 1km 内才识别；车站前后各 1km 内禁止生成桥 -->
+     v0.6.7：右键须落在白线附近 1km 内才识别；车站前后各 1km 内禁止生成桥
+     v0.6.8：「清除水域」改为清除当前选中的那一个（一次一个、可撤销） -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -274,7 +275,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.6.7 · BUILD 1219-1335</div>
+<div class="sb-sub">RAIL SIM v0.6.8 · BUILD 1219-1448</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -382,7 +383,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
   </div>
   <div class="btn-row" style="margin-top:8px">
     <button class="btn" id="water-edit-btn" title="开启后在地图上右键选直道平原区间的两点生成跨河桥">编辑水系：关</button>
-    <button class="btn gray" id="water-clear-btn">清除水域</button>
+    <button class="btn gray" id="water-clear-btn" title="先点选一个水域标识，再按此按钮删除选中的那一个">清除选中水域</button>
   </div>
   <div class="panel-sub" id="map-edit-state" style="margin-top:6px;color:#94a3b8">—</div>
 </div>
@@ -10358,9 +10359,17 @@ function terrainAtKm(ln,km){
     mapToast(WATER_EDIT_ON?'已开启：在地图上右键选直道平原区间的两点（避开车站）':'已关闭编辑水系');
   };
   if(clr) clr.onclick=()=>{
-    let n=0; for(const k in LINES) if(LINES[k].waters&&LINES[k].waters.length){LINES[k].waters=[];n++;}
+    /* 一次只清除当前选中的那一个水域（与 Delete 键同语义，可撤销） */
+    if(!MAP_SEL_WATER){ mapToast('请先在水系编辑模式下点选一个水域标识'); return; }
+    const ln=LINES[MAP_SEL_WATER.key];
+    if(!ln||!Array.isArray(ln.waters)||!ln.waters[MAP_SEL_WATER.idx]){
+      MAP_SEL_WATER=null; mapToast('选中水域已不存在'); return;
+    }
+    mapPushUndo();
+    ln.waters.splice(MAP_SEL_WATER.idx,1);
+    MAP_SEL_WATER=null;
     saveLines(); MAP_LAYOUT_CACHE=null; renderMapPage();
-    mapToast('已清除 '+n+' 条线路的水域');
+    mapToast('已清除 1 个水域（点「撤销上一步」可恢复）');
   };
   if(cv2) cv2.addEventListener('contextmenu',e=>{
     e.preventDefault();
