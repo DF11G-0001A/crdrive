@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.6.1 · BUILD 1219-1107</title>
+<title>中国铁路模拟驾驶 v0.6.4 · BUILD 1219-1318</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -15,7 +15,10 @@
              任务可合并为有序「大任务」（任务组，有总名字），跑完一程在结算页一键进下一程；
              窄屏左栏降级为顶部标签；导出统一在编辑器内一键完成
      v0.6.0：线路库新增按线路名/站名搜索；地图画布忽略中键/右键拖拽并阻止中键自动滚动
-     v0.6.1：路网地图一键导出/导入（含全部地图与所辖线路），同名地图与同名线路覆盖 -->
+     v0.6.1：路网地图一键导出/导入（含全部地图与所辖线路），同名地图与同名线路覆盖
+     v0.6.2：编辑水系——平原直道右键选两点生成跨河桥（桥体+栏杆+下凹河道），水面无树房楼
+     v0.6.3：地图水系标识（桥图标+蓝水线，缩小隐藏），选中后 Delete 删除、撤销可恢复
+     v0.6.4：水系区间限定 0.2–2km；拖选时在绿线旁实时显示长度（越界标红） -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -268,7 +271,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.6.1 · BUILD 1219-1107</div>
+<div class="sb-sub">RAIL SIM v0.6.4 · BUILD 1219-1318</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -373,6 +376,10 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
   <input type="file" id="map-import-file" accept=".txt,text/plain" style="display:none">
   <div class="btn-row" style="margin-top:8px">
     <label class="map-cb"><input type="checkbox" id="map-curve-edit"> 启用弯道手动编辑</label>
+  </div>
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn" id="water-edit-btn" title="开启后在地图上右键选直道平原区间的两点生成跨河桥">编辑水系：关</button>
+    <button class="btn gray" id="water-clear-btn">清除水域</button>
   </div>
   <div class="panel-sub" id="map-edit-state" style="margin-top:6px;color:#94a3b8">—</div>
 </div>
@@ -1236,6 +1243,7 @@ function buildCompositeLine(task){
   if(!via.length) throw new Error('任务还没有经由，请先在编辑器里添加经由');
   const out=[];
   const outNodes=[];   /* 节点也要随复合线路带过去（斜左斜右等弯道只有节点上有） */
+  const outWaters=[];  /* 水域随复合线路按里程映射，驱动 3D 跨河桥 */
   let baseKm=0, firstSeg=true;
   for(let i=0;i<via.length;i++){
     const v=via[i];
@@ -1362,6 +1370,13 @@ function buildCompositeLine(task){
       }
       return null;   // 节点在段外（不在经由区间内）→ 不带入
     };
+    /* 水域里程映射：本线 waters 的 km 落在经由区间内则按 mapOrigKm 映射到复合里程。
+       反向经由时 mapOrigKm 已按行进方向插值，a/b 归一到小→大。 */
+    for(const wt of (Array.isArray(ln.waters)?ln.waters:[])){
+      const wa=mapOrigKm(+wt.a), wb=mapOrigKm(+wt.b);
+      if(wa===null||wb===null) continue;
+      outWaters.push({a:Math.min(wa,wb), b:Math.max(wa,wb)});
+    }
     for(const nd of lineNodes){
       const nk=mapOrigKm(+nd.km);
       if(nk===null) continue;
@@ -1377,7 +1392,7 @@ function buildCompositeLine(task){
   }
   const nameParts=via.map(v=>(LINES[v.lineId]?LINES[v.lineId].name:v.lineId));
   return { name:nameParts.join(' → '), maxSpeed:(LINES[via[0].lineId]&&LINES[via[0].lineId].maxSpeed)||160,
-           stations:out, nodes:outNodes, _composite:true };
+           stations:out, nodes:outNodes, waters:outWaters, _composite:true };
 }
 // 不抛异常的版本：用于编辑器预览（返回 {ok, line, error}）
 function tryComposite(task){
@@ -1451,6 +1466,11 @@ function platFaceColors(st){
   return {in:'#b4bbc2', slp:'#8d949c', cap:'#9ba2a9', ea:'#767d85', eb:'#6a7179'};
 }
 function platH(st){return isHighPlat(st)?PLAT_H_BIG:PLAT_H_SMALL;}
+
+/* 水域（跨河桥）：由当前线路 waters 映射到世界里程的区间 {s0,s1}（世界单位）。
+   每帧绘桥/挖河 + 布景生成排除都读它；空数组表示当前任务无水域。 */
+let WATERS=[];
+function isWater(s,margin){ margin=margin||0; for(const w of WATERS) if(s>=w.s0-margin&&s<=w.s1+margin) return true; return false; }
 
 // ========== 车站等级 ==========
 // te 特等(=原大站，带站房/隧道) · 1 一等(高站台·无柱雨棚)
@@ -1757,13 +1777,38 @@ function findNextLimitChange(){
 
 const SCENERY=[];
 
+function rebuildWaters(){
+  /* 复合线路 waters 用的是复合 km；用 STATION_DEFS 的 km→center 线性映射成世界里程。 */
+  WATERS=[];
+  const wsrc=(currentLine&&currentLine.waters)||[];
+  if(!wsrc.length||STATION_DEFS.length<2) return;
+  const kmToS=(km)=>{
+    const A=STATION_DEFS;
+    for(let i=0;i<A.length-1;i++){
+      const ka=+A[i].km, kb=+A[i+1].km, lo=Math.min(ka,kb), hi=Math.max(ka,kb);
+      if(km>=lo-1e-9&&km<=hi+1e-9){
+        const f=Math.abs(kb-ka)<1e-9?0:(km-ka)/(kb-ka);
+        return A[i].center+(A[i+1].center-A[i].center)*f;
+      }
+    }
+    return null;
+  };
+  for(const wt of wsrc){
+    const a=kmToS(+wt.a), b=kmToS(+wt.b);
+    if(a===null||b===null) continue;
+    WATERS.push({s0:Math.min(a,b), s1:Math.max(a,b)});
+  }
+}
 function buildScenery(){
+  rebuildWaters();
   SCENERY.length=0;
   let s=30;
   while(s<TRACK_END-30){
     let inSt=false;
     for(const st of STATION_DEFS){if(Math.abs(s-st.center)<220){inSt=true;break;}}
     if(inSt){s+=30;continue;}
+    /* 水面不得有任何树/房/楼：水域内（含少量余量）整段跳过布景生成。 */
+    if(isWater(s,30)){s+=15;continue;}
     const side=Math.random()<0.5?-1:1;
     /* 山区：默认只有树和山；但四等及以上车站（te/1/2/3/4）附近仍要放城镇布景，
        与山地地形不冲突——山地不排斥房屋，只是野外没有。
@@ -2392,6 +2437,61 @@ function drawBackdrop(){
 
 // ============ 地形绘制 ============
 // 地面：世界坐标按里程切片着色，相邻区间地表色交界处自然形成渐变
+
+/* ================= 编辑水系：跨河桥 3D 绘制 ================= */
+const WATER_BW=1.8, WATER_RX=2.5;          // 复线道砟参数（与 drawBallast 一致）
+const DECK_EDGE=WATER_RX+WATER_BW;         // 道砟外沿 4.3
+const DECK_HALF=DECK_EDGE+1.1;             // 桥面半宽 5.4
+function drawWaterAndDeck(){
+  if(!WATERS.length) return;
+  const [vA,vB]=getVisibleRange(60,720);
+  const HALF=340;
+  for(const w of WATERS){
+    const sA=w.s0,sB=w.s1;
+    if(sB<vA||sA>vB) continue;
+    // 河道：近岸斜坡 → 河底 → 水面 → 远岸斜坡（横向贯穿，垂直铁轨）
+    fillPolyTrack([{offset:-HALF,y:0,s:sA-7},{offset:HALF,y:0,s:sA-7},
+                   {offset:HALF,y:-2.6,s:sA},{offset:-HALF,y:-2.6,s:sA}],'#6f6150',true);
+    fillPolyTrack([{offset:-HALF,y:-2.6,s:sA},{offset:HALF,y:-2.6,s:sA},
+                   {offset:HALF,y:-2.6,s:sB},{offset:-HALF,y:-2.6,s:sB}],'#5b4d3e',true);
+    fillPolyTrack([{offset:-HALF,y:-2.28,s:sA+0.4},{offset:HALF,y:-2.28,s:sA+0.4},
+                   {offset:HALF,y:-2.28,s:sB-0.4},{offset:-HALF,y:-2.28,s:sB-0.4}],'#3a7f9c',true);
+    fillPolyTrack([{offset:-HALF,y:-2.6,s:sB},{offset:HALF,y:-2.6,s:sB},
+                   {offset:HALF,y:0,s:sB+7},{offset:-HALF,y:0,s:sB+7}],'#6f6150',true);
+    // 桥体：沿轨道的灰色梁，顶面 y≈0（道砟在其上），两侧立面 + 桥墩
+    const O=DECK_HALF;
+    fillPolyTrack([{offset:-O,y:0,s:sA-3},{offset:O,y:0,s:sA-3},
+                   {offset:O,y:0,s:sB+3},{offset:-O,y:0,s:sB+3}],'#9aa0a6',true);
+    fillPolyTrack([{offset:-O,y:-0.5,s:sA-3},{offset:-O,y:0,s:sA-3},
+                   {offset:-O,y:0,s:sB+3},{offset:-O,y:-0.5,s:sB+3}],'#7c8288',true);
+    fillPolyTrack([{offset:O,y:-0.5,s:sA-3},{offset:O,y:0,s:sA-3},
+                   {offset:O,y:0,s:sB+3},{offset:O,y:-0.5,s:sB+3}],'#7c8288',true);
+    for(const ps of [sA+2,sB-2]){
+      drawAABB(ps,1.2,-DECK_EDGE,DECK_EDGE,-2.6,-0.5,'#8f959b','#71777d','#82888e',null);
+    }
+  }
+}
+function drawWaterRailings(){
+  if(!WATERS.length) return;
+  const [vA,vB]=getVisibleRange(40,700);
+  const O=DECK_EDGE+0.15;   // 栏杆立在铁轨边（道砟外沿）
+  for(const w of WATERS){
+    if(!WATERS.length) return;
+    const sA=w.s0,sB=w.s1;
+    if(sB<vA||sA>vB) continue;
+    for(const side of [-1,1]){
+      const off=side*O;
+      for(let s=sA;s<=sB;s+=9){
+        drawAABB(s,0.22,off-0.11,off+0.11,0,1.35,'#d8dce0','#bcc2c7','#c9cfd4',null);
+      }
+      for(const y of [1.25,0.72]){
+        fillPolyTrack([{offset:off-0.07,y:y,s:sA},{offset:off+0.07,y:y,s:sA},
+                       {offset:off+0.07,y:y,s:sB},{offset:off-0.07,y:y,s:sB}],'#d2d7db',true);
+      }
+    }
+  }
+}
+
 function drawGroundWorld(){
   const [sA0,sB0]=getVisibleRange(60,720);
   const sA=Math.max(sA0,0), sB=Math.min(sB0,TRACK_END);
@@ -4862,6 +4962,7 @@ function render(){
 
   drawBackdrop();
   drawGroundWorld();
+  drawWaterAndDeck();
   drawMountainsEarly();
   /* 开一个统一的深度队列：布景（树/房/楼/山）+ 洞内岩体 + 全部铁路实体，
      全部按"实体坐标与摄像机的连线"排序，远的先画、近的后画。 */
@@ -4927,6 +5028,7 @@ function render(){
   drawSignals();
   drawLKJ();
   drawMessage();
+  drawWaterRailings();
   if(mapOpen){
     const lay=MAP_LAYOUT||mapPrepare(false);
     drawMapScene(ctx,W,H,lay,MAP_VIEW,mapPlayerPos(lay),true);
@@ -6552,7 +6654,8 @@ function exportLine(key){
   const text = packText('line', {
     line: { name:line.name, maxSpeed:line.maxSpeed||160,
             trackType:line.trackType||'double', electrified:line.electrified!==false,
-            stations:clone(line.stations), nodes:clone(line.nodes||[]), map:clone(line.map||null) }
+            stations:clone(line.stations), nodes:clone(line.nodes||[]), map:clone(line.map||null),
+            waters:clone(line.waters||[]) }
   });
   const fn = safeFileName('线路-'+line.name)+'.txt';
   if(downloadText(fn,text)){
@@ -6573,7 +6676,8 @@ function exportTask(key){
     const ln = LINES[id];
     if(ln) linesObj[id] = { name:ln.name, maxSpeed:ln.maxSpeed||160,
                             trackType:ln.trackType||'double', electrified:ln.electrified!==false,
-                            stations:clone(ln.stations), nodes:clone(ln.nodes||[]), map:clone(ln.map||null) };
+                            stations:clone(ln.stations), nodes:clone(ln.nodes||[]), map:clone(ln.map||null),
+                            waters:clone(ln.waters||[]) };
   }
   if(Object.keys(linesObj).length===0){
     alert('这个任务还没有可用的线路，导不出来'); return null;
@@ -6701,6 +6805,7 @@ function putLine(lineObj){
     key = uniqKey('line', k=>!!LINES[k]);
     LINES[key] = { name:name, maxSpeed:lineObj.maxSpeed||160, stations:lineObj.stations,
                    nodes:Array.isArray(lineObj.nodes)?lineObj.nodes:[],
+                   waters:Array.isArray(lineObj.waters)?clone(lineObj.waters):[],
                    trackType:lineObj.trackType||'double', electrified:lineObj.electrified!==false,
                    map: lineObj.map ? clone(lineObj.map)
                                    : {enabled:false,name:MAP_DEFAULT_NAME,dir:'E'} };
@@ -6716,6 +6821,7 @@ function putLine(lineObj){
   if(ok){
     LINES[key] = { name:name, maxSpeed:lineObj.maxSpeed||160, stations:lineObj.stations,
                    nodes:Array.isArray(lineObj.nodes)?lineObj.nodes:[],
+                   waters:Array.isArray(lineObj.waters)?clone(lineObj.waters):[],
                    trackType:lineObj.trackType||'double', electrified:lineObj.electrified!==false,
                    map: lineObj.map ? clone(lineObj.map)
                                    : {enabled:false,name:MAP_DEFAULT_NAME,dir:'E'} };
@@ -6880,6 +6986,7 @@ function importMapPack(pack){
       LINES[key]={
         name:lname, maxSpeed:item.maxSpeed||160,
         stations:clone(item.stations), nodes:Array.isArray(item.nodes)?clone(item.nodes):[],
+        waters:Array.isArray(item.waters)?clone(item.waters):[],
         trackType:item.trackType||'double', electrified:item.electrified!==false,
         map:{enabled:im.enabled!==false, name:name, dir:im.dir||'E'}
       };
@@ -7835,6 +7942,7 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
     }
   }
 
+  if(edit) drawMapWaterMarks(g,w,h,layout,v);
   if(withHud) drawMapHud(g,w,h,layout,v);
   else drawMapScaleBar(g,w,h,v);
 }
@@ -7955,6 +8063,14 @@ function mapKey(e,isPlay){
   if(k==='ArrowRight'){ MAP_KEYS.right=true; e.preventDefault(); return; }
   if(k==='ArrowUp'){ MAP_KEYS.up=true; e.preventDefault(); return; }
   if(k==='ArrowDown'){ MAP_KEYS.down=true; e.preventDefault(); return; }
+  if((k==='Delete'||k==='Backspace') && WATER_EDIT_ON && MAP_SEL_WATER){
+    mapPushUndo();
+    const ln=LINES[MAP_SEL_WATER.key];
+    if(ln&&Array.isArray(ln.waters)) ln.waters.splice(MAP_SEL_WATER.idx,1);
+    MAP_SEL_WATER=null; saveLines(); MAP_LAYOUT_CACHE=null;
+    renderMapPage(); mapToast('已删除水域（点「撤销上一步」可恢复）');
+    e.preventDefault(); return;
+  }
   e.preventDefault();   // 地图里不响应加速/制动/开门等驾驶键
 }
 function mapKeyUp(k){
@@ -7978,6 +8094,11 @@ function bindMapCanvas(cv2,getView,isPlay){
     if(isPlay&&!mapOpen) return;
     /* 编辑页优先判弯心：命中就开始拖弯道，不进入平移 */
     if(!isPlay){
+      if(WATER_EDIT_ON){
+        const hw=mapHitWater(cv2,e,getView());
+        if(hw){ MAP_SEL_WATER=hw; MAP_SEL_CV=null; MAP_SEL_ST=null;
+                renderMapCanvas(); mapEditState(); e.preventDefault(); return; }
+      }
       const hit=mapHitCurve(cv2,e,getView());
       if(hit){
         /* 先选中（给「优化选中区间」用），再进入拖动 */
@@ -8064,6 +8185,11 @@ function mapEditState(){
       ' · 可撤销 '+MAP_UNDO.length+'/'+MAP_UNDO_MAX+' 步 · '+
       (MAP_CURVE_EDIT?'弯道编辑已启用：放大后拖动红点':'弯道编辑未启用（勾选后才能拖弯道）');
     if(MAP_SEL_ST) txt+=' · 已选车站：'+MAP_SEL_ST.name;
+    if(MAP_SEL_WATER){
+      const ln=LINES[MAP_SEL_WATER.key];
+      const wt=ln&&ln.waters&&ln.waters[MAP_SEL_WATER.idx];
+      if(wt) txt+=' · 已选水域：'+wt.a.toFixed(2)+'–'+wt.b.toFixed(2)+' km（Delete 删除）';
+    }
     if(MAP_SEL_CV){
       const ln=LINES[MAP_SEL_CV.key];
       const s1=ln&&ln.stations&&ln.stations[MAP_SEL_CV.st];
@@ -8087,7 +8213,7 @@ function mapPushUndo(){
   for(const L of ((MAP_LAYOUT_CACHE&&MAP_LAYOUT_CACHE.lines)||[])){
     const ln=LINES[L.key];
     if(ln&&Array.isArray(ln.stations))
-      note[L.key]=JSON.stringify({stations:ln.stations, nodes:ln.nodes||[]});
+      note[L.key]=JSON.stringify({stations:ln.stations, nodes:ln.nodes||[], waters:clone(ln.waters||[])});
   }
   if(!Object.keys(note).length) return;
   MAP_UNDO.push(note);
@@ -8101,6 +8227,8 @@ function mapUndoStep(){
     const snap=JSON.parse(note[k]);
     LINES[k].stations = Array.isArray(snap)?snap:snap.stations;   /* 兼容旧快照格式 */
     LINES[k].nodes    = Array.isArray(snap)?(LINES[k].nodes||[]):(snap.nodes||[]);
+    if(!Array.isArray(snap) && Array.isArray(snap.waters))
+      LINES[k].waters = clone(snap.waters);   /* 旧快照无 waters 字段则保留现状 */
   }
   MAP_EDIT_DIRTY=true;
   renderMapCanvas();
@@ -10151,6 +10279,211 @@ bindMapCanvas(cv,()=>MAP_VIEW,true);
     if(hint) hint.textContent='已校对：全线 '+(d>0?'-':'+')+Math.abs(d)+
       ' km → 首站 0，站间距不变（记得点「保存」）';
   });
+})();
+
+
+/* ================= 编辑水系：地图右键选点 ================= */
+let WATER_EDIT_ON=false, WATER_PICK=0;
+function waterLineAt(wx,wy){
+  /* 在地图布局里找点击点最近的线路区间，返回 {lineId, kmA...} 用 cum 定位里程 */
+  const lay=MAP_LAYOUT_CACHE; if(!lay) return null;
+  let best=null,bd=1e9;
+  for(const L of lay.lines){
+    const sts=L.stations||[];
+    for(let i=0;i<sts.length-1;i++){
+      const a=sts[i],b=sts[i+1];
+      const dx=b.x-a.x,dy=b.y-a.y,len2=dx*dx+dy*dy;
+      if(len2<1e-9) continue;
+      let t=((wx-a.x)*dx+(wy-a.y)*dy)/len2; t=Math.max(0,Math.min(1,t));
+      const px=a.x+t*dx,py=a.y+t*dy,d=Math.hypot(px-wx,py-wy);
+      if(d<bd){bd=d;best={key:L.key,t,a,b,kmA:a.km,kmB:b.km,cumA:a.cum,cumB:b.cum,d:d};}
+    }
+  }
+  return (best&&best.d<8)?best:null;
+}
+function waterValidRange(lineId,ka,kb){
+  const ln=LINES[lineId]; if(!ln) return '线路不存在';
+  const a=Math.min(ka,kb),b=Math.max(ka,kb);
+  const len=b-a;
+  if(len<0.2-1e-9) return '区间太短（至少 0.2 km）';
+  if(len>2+1e-9)   return '区间太长（最多 2 km）';
+  const sts=ln.stations||[];
+  for(const st of sts){ if(st.km>a-0.2&&st.km<b+0.2) return '区间内含车站，需避开车站'; }
+  const nd=ln.nodes||[];
+  for(let x=a;x<=b;x+=(b-a)/20){
+    const seg=[]; // 直道判定：区间内不能有弯道节点
+    for(const n of nd) if(n.km>=a&&n.km<=b&&String(n.curveAfter||'none')!=='none') return '区间内有弯道节点';
+    if(terrainAtKm(ln,x)!=='plain') return '区间内有非平原地形';
+  }
+  return null;
+}
+function terrainAtKm(ln,km){
+  const sts=ln.stations||[]; let cur='plain';
+  for(const st of sts){ if(st.km<=km) cur=st.terrain||'plain'; }
+  return cur;
+}
+(function initWaterEdit(){
+  const btn=document.getElementById('water-edit-btn');
+  const clr=document.getElementById('water-clear-btn');
+  const cv2=document.getElementById('map-cv');
+  if(btn) btn.onclick=()=>{
+    WATER_EDIT_ON=!WATER_EDIT_ON; WATER_PICK=0;
+    btn.textContent='编辑水系：'+(WATER_EDIT_ON?'开':'关');
+    btn.className=WATER_EDIT_ON?'btn green':'btn';
+    mapToast(WATER_EDIT_ON?'已开启：在地图上右键选直道平原区间的两点（避开车站）':'已关闭编辑水系');
+  };
+  if(clr) clr.onclick=()=>{
+    let n=0; for(const k in LINES) if(LINES[k].waters&&LINES[k].waters.length){LINES[k].waters=[];n++;}
+    saveLines(); MAP_LAYOUT_CACHE=null; renderMapPage();
+    mapToast('已清除 '+n+' 条线路的水域');
+  };
+  if(cv2) cv2.addEventListener('contextmenu',e=>{
+    e.preventDefault();
+    if(!WATER_EDIT_ON) return;
+    const p=mapCanvasPt(cv2,e), v=MAP_VIEW_HOME;
+    const wx=v.cx+(p.x-cv2.width/2)/v.zoom, wy=v.cy+(p.y-cv2.height/2)/v.zoom;
+    const hit=waterLineAt(wx,wy);
+    if(!hit){ mapToast('请在线路上右键（离线路太远）'); return; }
+    /* 用 cum 在线段内插值出该线路里程 km */
+    const km=hit.cumA+(hit.cumB-hit.cumA)*hit.t;
+    const ln=LINES[hit.key];
+    if(WATER_PICK===0){
+      WATER_PICK=1; WATER_PENDING={key:hit.key,km:km};
+      mapToast('起点 '+km.toFixed(2)+' km（'+ln.name+'），右键选终点');
+      return;
+    }
+    if(WATER_PENDING.key!==hit.key){ mapToast('起终点必须在同一条线路上'); WATER_PICK=0; return; }
+    const err=waterValidRange(hit.key,WATER_PENDING.km,km);
+    if(err){ mapToast('选点无效：'+err); WATER_PICK=0; return; }
+    ln.waters=ln.waters||[];
+    ln.waters.push({a:Math.min(WATER_PENDING.km,km),b:Math.max(WATER_PENDING.km,km)});
+    saveLines(); WATER_PICK=0; WATER_PENDING=null;
+    MAP_LAYOUT_CACHE=null; renderMapPage();
+    mapToast('已生成跨河桥 '+Math.min(ln.waters[ln.waters.length-1].a,ln.waters[ln.waters.length-1].b).toFixed(2)+'–'+
+      Math.max(ln.waters[ln.waters.length-1].a,ln.waters[ln.waters.length-1].b).toFixed(2)+' km');
+  });
+})();
+let WATER_PENDING=null;
+
+
+/* ===== 地图水系标识：桥图标 + 蓝水线 + 选点预览 ===== */
+let MAP_SEL_WATER=null;
+let WATER_START=null, WATER_HOVER=null;
+const WATER_EDIT_ZOOM=12;
+
+/* 线路里程 km → 地图坐标（沿 path 的 cum 插值），返回位置与单位切/法线 */
+function waterAt(lay,km){
+  const path=lay.path||[];
+  for(let i=0;i<path.length-1;i++){
+    const a=path[i],b=path[i+1];
+    if(km>=a.cum-1e-9&&km<=b.cum+1e-9){
+      const f=Math.abs(b.cum-a.cum)<1e-9?0:(km-a.cum)/(b.cum-a.cum);
+      const x=a.x+(b.x-a.x)*f, y=a.y+(b.y-a.y)*f;
+      let dx=b.x-a.x, dy=b.y-a.y; const L=Math.hypot(dx,dy)||1; dx/=L;dy/=L;
+      return {x,y,dx,dy,nx:-dy,ny:dx};
+    }
+  }
+  return null;
+}
+function drawMapWaterMarks(g,w,h,layout,v){
+  if(!WATER_EDIT_ON || v.zoom<WATER_EDIT_ZOOM) return;
+  const P=(x,y)=>mapW2S(x,y,w,h,v);
+  for(const lay of layout.lines){
+    const ln=LINES[lay.key]; if(!ln||!Array.isArray(ln.waters)) continue;
+    for(let idx=0;idx<ln.waters.length;idx++){
+      const wt=ln.waters[idx];
+      const c=waterAt(lay,(wt.a+wt.b)/2); if(!c) continue;
+      const p=P(c.x,c.y);
+      if(p.x<-60||p.x>w+60||p.y<-60||p.y>h+60) continue;
+      const sel=!!(MAP_SEL_WATER&&MAP_SEL_WATER.key===lay.key&&MAP_SEL_WATER.idx===idx);
+      const halfPx=clamp(v.zoom*Math.abs(wt.b-wt.a)/2,9,140);
+      const nx=c.nx,ny=c.ny,dx=c.dx,dy=c.dy;
+      /* 桥图标：线路两侧各一条平行轨道的直线，端点向外翘 */
+      for(const sgn of [-1,1]){
+        const off=6*sgn, cx=p.x+nx*off, cy=p.y+ny*off;
+        const ax=cx-dx*halfPx, ay=cy-dy*halfPx;
+        const bx=cx+dx*halfPx, by=cy+dy*halfPx;
+        const bend=4;
+        g.beginPath();
+        g.moveTo(ax-nx*bend,ay-ny*bend);
+        g.lineTo(ax,ay); g.lineTo(bx,by);
+        g.lineTo(bx+nx*bend,by+ny*bend);
+        g.strokeStyle=sel?'#facc15':'#d8dce0'; g.lineWidth=sel?3:2; g.stroke();
+      }
+      /* 蓝色水：垂直于线路，伸到两条图标线外侧 */
+      const wl=18;
+      g.beginPath();
+      g.moveTo(p.x-nx*wl,p.y-ny*wl); g.lineTo(p.x+nx*wl,p.y+ny*wl);
+      g.strokeStyle='#38bdf8'; g.lineWidth=sel?6:4; g.stroke();
+      if(sel){ g.beginPath(); g.arc(p.x,p.y,11,0,Math.PI*2);
+               g.fillStyle='rgba(250,204,21,0.25)'; g.fill(); }
+    }
+  }
+  /* 选起点后的预览：绿点 + 到光标的虚线；边拖边在绿线旁显示长度 */
+  if(WATER_PICK===1 && WATER_START && WATER_HOVER){
+    const a=P(WATER_START.x,WATER_START.y), b=P(WATER_HOVER.x,WATER_HOVER.y);
+    g.save(); g.setLineDash([6,4]); g.strokeStyle='#4ade80'; g.lineWidth=2;
+    g.beginPath(); g.moveTo(a.x,a.y); g.lineTo(b.x,b.y); g.stroke(); g.setLineDash([]);
+    g.beginPath(); g.arc(a.x,a.y,7,0,Math.PI*2); g.fillStyle='#4ade80'; g.fill();
+    g.strokeStyle='#fff'; g.lineWidth=2; g.stroke();
+    /* 长度 = 起点里程 → 当前光标在线路上的里程（同线才是有效预览） */
+    let lenKm=0, ok=false;
+    if(WATER_PENDING){
+      const hit=waterLineAt(WATER_HOVER.x,WATER_HOVER.y);
+      if(hit&&hit.key===WATER_PENDING.key){
+        const hk=hit.cumA+(hit.cumB-hit.cumA)*hit.t;
+        lenKm=Math.abs(hk-WATER_PENDING.km); ok=true;
+      }
+    }
+    const label=lenKm.toFixed(2)+' km'+(ok?(lenKm<0.2?'（<0.2）':(lenKm>2?'（>2）':'')):'');
+    const mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
+    g.font='bold 13px sans-serif'; g.textAlign='center'; g.textBaseline='bottom';
+    g.strokeStyle='rgba(0,0,0,0.85)'; g.lineWidth=3;
+    g.strokeText(label,mx,my-8);
+    g.fillStyle=(ok&&lenKm>=0.2&&lenKm<=2)?'#4ade80':'#f87171';
+    g.fillText(label,mx,my-8);
+    g.textAlign='left'; g.textBaseline='alphabetic';
+    g.restore();
+  }
+}
+function mapHitWater(cv2,e,v){
+  if(!WATER_EDIT_ON||v.zoom<WATER_EDIT_ZOOM) return null;
+  const lay=MAP_LAYOUT_CACHE; if(!lay) return null;
+  const p=mapCanvasPt(cv2,e); let best=null,bd=16;
+  for(const L of lay.lines){
+    const ln=LINES[L.key]; if(!ln||!Array.isArray(ln.waters)) continue;
+    for(let idx=0;idx<ln.waters.length;idx++){
+      const wt=ln.waters[idx];
+      const c=waterAt(L,(wt.a+wt.b)/2); if(!c) continue;
+      const q=mapW2S(c.x,c.y,cv2.width,cv2.height,v);
+      const d=Math.hypot(q.x-p.x,q.y-p.y);
+      if(d<bd){bd=d;best={key:L.key,idx:idx};}
+    }
+  }
+  return best;
+}
+/* 选起点后鼠标移动 → 更新预览 */
+(function initWaterHover(){
+  const cv2=document.getElementById('map-cv'); if(!cv2) return;
+  cv2.addEventListener('mousemove',e=>{
+    if(!WATER_EDIT_ON||WATER_PICK!==1) return;
+    const p=mapCanvasPt(cv2,e), v=MAP_VIEW_HOME;
+    WATER_HOVER={x:v.cx+(p.x-cv2.width/2)/v.zoom, y:v.cy+(p.y-cv2.height/2)/v.zoom};
+    renderMapCanvas();
+  });
+})();
+/* 选起点时记录位置；选终点后清掉预览 */
+(function hookWaterPick(){
+  const cv2=document.getElementById('map-cv'); if(!cv2) return;
+  cv2.addEventListener('contextmenu',e=>{
+    if(!WATER_EDIT_ON) return;
+    setTimeout(()=>{
+      if(WATER_PICK===1){
+        const p=mapCanvasPt(cv2,e), v=MAP_VIEW_HOME;
+        WATER_START={x:v.cx+(p.x-cv2.width/2)/v.zoom, y:v.cy+(p.y-cv2.height/2)/v.zoom};
+      }else{ WATER_START=null; WATER_HOVER=null; }
+    },0);
+  },true);
 })();
 
 })();
