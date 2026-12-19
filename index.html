@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.5.0 · BUILD 1215-2055</title>
+<title>中国铁路模拟驾驶 v0.6.1 · BUILD 1219-1107</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -13,7 +13,9 @@
      v0.4.0：主页改为固定左栏 + 右页三页（快速驾驶 / 线路库 / 任务库）；
              线路库、任务库各为全量汇总页，带筛选（按线路）、车次搜索、编辑 / 删除；
              任务可合并为有序「大任务」（任务组，有总名字），跑完一程在结算页一键进下一程；
-             窄屏左栏降级为顶部标签；导出统一在编辑器内一键完成 -->
+             窄屏左栏降级为顶部标签；导出统一在编辑器内一键完成
+     v0.6.0：线路库新增按线路名/站名搜索；地图画布忽略中键/右键拖拽并阻止中键自动滚动
+     v0.6.1：路网地图一键导出/导入（含全部地图与所辖线路），同名地图与同名线路覆盖 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -266,7 +268,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.5.0 · BUILD 1215-2055</div>
+<div class="sb-sub">RAIL SIM v0.6.1 · BUILD 1219-1107</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -328,6 +330,9 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <button class="btn green" id="lines-new-btn">新建线路</button>
 <button class="btn" id="lines-import-btn" title="导入线路包 / 任务包 / 备份，会自动识别">导入</button>
 </div>
+<div class="filter-row">
+<input type="text" id="line-search" placeholder="搜索线路名或站名">
+</div>
 <div class="list" id="line-list"></div>
 </section>
 
@@ -361,6 +366,11 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
     <button class="btn green" id="map-save-btn">保存弯道</button>
     <button class="btn gray" id="map-undo-btn" disabled>撤销上一步</button>
   </div>
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn" id="map-export-btn" title="导出全部地图及每张地图上的线路，同名地图/线路在导入时覆盖">导出地图</button>
+    <button class="btn gray" id="map-import-btn" title="导入地图包，同名地图与同名线路覆盖">导入地图</button>
+  </div>
+  <input type="file" id="map-import-file" accept=".txt,text/plain" style="display:none">
   <div class="btn-row" style="margin-top:8px">
     <label class="map-cb"><input type="checkbox" id="map-curve-edit"> 启用弯道手动编辑</label>
   </div>
@@ -5072,6 +5082,7 @@ let currentPage='drive';
 let editorReturnPage='drive';      // 从哪个页面进的编辑器，返回时回哪儿
 let taskFilterLineId='';           // '' = 全部线路
 let taskSearchText='';
+let lineSearchText='';
 
 function showScreen(el){
   for(const s of ALL_SCREENS) s.style.display = (s===el) ? 'flex' : 'none';
@@ -5206,8 +5217,19 @@ function renderLineLib(){
   normalizeSelection();
   const box=document.getElementById('line-list');
   box.innerHTML='';
-  const keys=Object.keys(LINES);
-  if(!keys.length){ box.innerHTML='<div class="empty">还没有线路，点上面「新建线路」或「导入」</div>'; return; }
+  const q=(lineSearchText||'').trim().toLowerCase();
+  const allKeys=Object.keys(LINES);
+  if(!allKeys.length){ box.innerHTML='<div class="empty">还没有线路，点上面「新建线路」或「导入」</div>'; return; }
+  const keys=allKeys.filter(k=>{
+    const line=LINES[k]||{};
+    if(!q) return true;
+    const hay=[line.name||''].concat((line.stations||[]).map(s=>s.name||'')).join(' ').toLowerCase();
+    return hay.indexOf(q)>=0;
+  });
+  if(!keys.length){
+    box.innerHTML='<div class="empty">没有匹配的线路（可搜线路名或站名）</div>';
+    return;
+  }
   for(const k of keys){
     const line=LINES[k];
     const nT=Object.keys(TASKS).filter(x=>TASKS[x]&&taskHasLine(TASKS[x],k)).length;
@@ -6497,7 +6519,8 @@ function decodePackBuffer(buf){
 const PACK_MAGIC = {
   line:   '#RAILSIM-LINE v1',
   task:   '#RAILSIM-TASK v1',
-  bundle: '#RAILSIM-BUNDLE v1'
+  bundle: '#RAILSIM-BUNDLE v1',
+  map:    '#RAILSIM-MAP v1'
 };
 function packText(type, obj){
   const body = Object.assign({ type: type }, obj);
@@ -6581,6 +6604,32 @@ function exportBundle(){
   const fn = '备份-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.txt';
   if(downloadText(fn,text)){
     alert('已导出全部备份：'+fn+'\n\n'+Object.keys(LINES).length+' 条线路 · '+Object.keys(TASKS).length+' 个车次');
+    return fn;
+  }
+  alert('导出失败：浏览器不允许下载，请换个浏览器试试');
+  return null;
+}
+/* 地图包：导出全部地图，以及每张地图上的全部线路（含车站/节点/弯道与地图归属）。
+   导入时按地图名和线路名覆盖，线路 key 保留，任务引用不会断。 */
+function exportMapPack(){
+  const maps=allMapNames().map(n=>{
+    const lines=[];
+    for(const k in LINES){
+      const ln=LINES[k], c=lineMapCfg(ln);
+      if(c.name!==n) continue;
+      lines.push({ name:ln.name, maxSpeed:ln.maxSpeed||160,
+        trackType:ln.trackType||'double', electrified:ln.electrified!==false,
+        stations:clone(ln.stations), nodes:clone(ln.nodes||[]),
+        map:{enabled:!!c.enabled, name:n, dir:c.dir} });
+    }
+    return { name:n, lines:lines };
+  });
+  const text=packText('map',{maps:maps});
+  const d=new Date(), p=n=>String(n).padStart(2,'0');
+  const fn='地图-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.txt';
+  if(downloadText(fn,text)){
+    const cnt=maps.reduce((a,m)=>a+m.lines.length,0);
+    alert('已导出地图：'+fn+'\n\n'+maps.length+' 张地图 · '+cnt+' 条线路（含车站/节点/弯道与地图归属）\n导入时同名地图与同名线路会被覆盖。');
     return fn;
   }
   alert('导出失败：浏览器不允许下载，请换个浏览器试试');
@@ -6803,6 +6852,47 @@ function importBundlePack(pack){
   alert('备份导入完成\n\n新增线路 '+nl+' 条 · 写入车次 '+nt+' 个'+
     (dup ? ('\n重名车次 ' + dup + ' 个：' + (overwrite ? '已覆盖' : '已另存为副本')) : ''));
 }
+/* 地图包导入：按地图名覆盖地图内容；地图内的线路按名字覆盖（保留本地 key，避免任务经由断链）。
+   同名地图 = 先清掉本地挂在这张图上的线路，再写入包里的线路；新名字则直接建图。 */
+function importMapPack(pack){
+  const maps=Array.isArray(pack.maps)?pack.maps:[];
+  if(!maps.length) throw new Error('地图包里没有地图数据');
+  const names=loadMapNames();
+  let newMaps=0, sameMaps=0, newLines=0, overLines=0;
+  for(const m of maps){
+    const name=String(m.name||'').trim();
+    if(!name) continue;
+    if(names.indexOf(name)>=0) sameMaps++;
+    else { names.push(name); newMaps++; }
+    for(const k in LINES){
+      const c=lineMapCfg(LINES[k]);
+      if(c.name===name){
+        LINES[k].map={enabled:false, name:MAP_DEFAULT_NAME, dir:c.dir};
+      }
+    }
+    for(const item of (Array.isArray(m.lines)?m.lines:[])){
+      const lname=String(item.name||'').trim();
+      if(!lname || !Array.isArray(item.stations) || item.stations.length<2) continue;
+      let key=findLineByName(lname);
+      if(key) overLines++;
+      else { key=uniqKey('line', k=>!!LINES[k]); newLines++; }
+      const im=item.map||{};
+      LINES[key]={
+        name:lname, maxSpeed:item.maxSpeed||160,
+        stations:clone(item.stations), nodes:Array.isArray(item.nodes)?clone(item.nodes):[],
+        trackType:item.trackType||'double', electrified:item.electrified!==false,
+        map:{enabled:im.enabled!==false, name:name, dir:im.dir||'E'}
+      };
+      renumberNodes(LINES[key]);
+    }
+  }
+  saveMapNames(names); MAP_NAMES=names; saveLines(); saveTasks();
+  MAP_HOME_FITTED=false; MAP_LAYOUT_CACHE=null; MAP_LAYOUT=null;
+  if(names.indexOf(MAP_SEL)<0) MAP_SEL=names[0];
+  normalizeSelection(); refreshHome();
+  alert('地图导入完成\n\n新增地图 '+newMaps+' 张 · 同名覆盖 '+sameMaps+' 张\n新增线路 '+newLines+' 条 · 同名覆盖 '+overLines+' 条');
+  return true;
+}
 // 统一入口：先认新格式，认不出来再退回旧的手写格式
 function doImportPack(text){
   const pack = readPackText(text);
@@ -6810,6 +6900,7 @@ function doImportPack(text){
     if(pack.type==='line')        return importLinePack(pack);
     if(pack.type==='task')        return importTaskPack(pack);
     if(pack.type==='bundle')      return importBundlePack(pack);
+    if(pack.type==='map')         return importMapPack(pack);
     throw new Error('不认识的文件类型：'+pack.type);
   }
   // 旧的手写格式：只有线路，不自动生成车次（「一键生成可玩任务」功能已移除）
@@ -6911,6 +7002,23 @@ function loop(t){
   if(sel) sel.addEventListener('change',()=>{ taskFilterLineId=sel.value; renderTaskLib(); });
   if(inp) inp.addEventListener('input',()=>{ taskSearchText=inp.value; renderTaskLib(); });
 })();
+
+/* 线路库搜索 + 中键保护：注入到主 IIFE 末尾 */
+(function initLineSearch(){
+  const inp=document.getElementById('line-search');
+  if(inp){
+    inp.value=lineSearchText||'';
+    inp.addEventListener('input',()=>{
+      lineSearchText=inp.value;
+      renderLineLib();
+    });
+  }
+})();
+
+/* 中键按下不再触发浏览器自动滚动 / 手势；游戏内拖拽只用左键 */
+document.addEventListener('mousedown',e=>{
+  if(e.button===1) e.preventDefault();
+},{passive:false});
 refreshFilterOptions();
 goHome();
 requestAnimationFrame(loop);
@@ -7866,6 +7974,7 @@ function bindMapCanvas(cv2,getView,isPlay){
     if(!isPlay) renderMapCanvas();
   },{passive:false});
   cv2.addEventListener('mousedown',e=>{
+    if(e.button!==0){ e.preventDefault(); return; }  /* 中键/右键不进入拖拽，交给浏览器默认行为 */
     if(isPlay&&!mapOpen) return;
     /* 编辑页优先判弯心：命中就开始拖弯道，不进入平移 */
     if(!isPlay){
@@ -9964,6 +10073,29 @@ bindMapCanvas(cv,()=>MAP_VIEW,true);
 (function initMapUI(){
   const cv2=document.getElementById('map-cv');
   if(cv2) bindMapCanvas(cv2,()=>MAP_VIEW_HOME,false);
+  const mexp=document.getElementById('map-export-btn');
+  if(mexp) mexp.addEventListener('click',exportMapPack);
+  const mimpBtn=document.getElementById('map-import-btn');
+  if(mimpBtn) mimpBtn.addEventListener('click',()=>{
+    const f=document.getElementById('map-import-file'); if(f) f.click();
+  });
+  const mif=document.getElementById('map-import-file');
+  if(mif) mif.addEventListener('change',e=>{
+    const f=e.target.files&&e.target.files[0]; if(!f)return;
+    const reader=new FileReader();
+    reader.onload=()=>{
+      e.target.value='';
+      try{
+        doImportPack(decodePackBuffer(reader.result));
+        backToPage('map');
+        renderMapCanvas(true);
+      }catch(err){
+        alert('地图导入失败：\n\n'+(err&&err.message?err.message:err));
+      }
+    };
+    reader.onerror=()=>{ alert('读取文件失败'); e.target.value=''; };
+    reader.readAsArrayBuffer(f);
+  });
   const sel=document.getElementById('map-sel');
   if(sel) sel.addEventListener('change',()=>{
     MAP_SEL=sel.value; MAP_HOME_FITTED=false;
