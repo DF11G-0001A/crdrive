@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.6.8 · BUILD 1219-1448</title>
+<title>中国铁路模拟驾驶 v0.6.9 · BUILD 1219-1716</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -22,7 +22,8 @@
      v0.6.5：地图导出同步水系；水系最短放宽到 0.1km；存档恢复保留全部水系
      v0.6.6：修复右键选点位置偏移——选点改沿实际路径并用 cum↔原始km 双向转换，与标识绘制对齐
      v0.6.7：右键须落在白线附近 1km 内才识别；车站前后各 1km 内禁止生成桥
-     v0.6.8：「清除水域」改为清除当前选中的那一个（一次一个、可撤销） -->
+     v0.6.8：「清除水域」改为清除当前选中的那一个（一次一个、可撤销）
+     v0.6.9：山地地形也可添加水系；生成隧道时避开水域，其余位置随机生成 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -275,7 +276,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.6.8 · BUILD 1219-1448</div>
+<div class="sb-sub">RAIL SIM v0.6.9 · BUILD 1219-1716</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -1965,7 +1966,12 @@ function buildTerrain(){
       const len=260+Math.random()*320;
       if(s+len>iv.s1-160) break;                   // 不跨出本山地区间边界
       let ok=true;
-      for(let t=s;t<=s+len;t+=50){ if(!clearForTerrain(t)){ok=false;break;} }
+      /* 隧道不得与水域（跨河桥）重合：桥所在里程整段跳过，避免洞压在桥上。
+         山地也允许水系，所以隧道生成时必须避让。 */
+      for(let t=s-40;t<=s+len+40;t+=25){
+        if(isWater(t,120)){ ok=false; break; }
+        if(t>=s && t<=s+len && !clearForTerrain(t)){ ok=false; break; }
+      }
       if(!ok){ s+=140; continue; }
       TUNNELS.push({sA:s,sB:s+len, mw:175+Math.random()*115, mh:64+Math.random()*46});
       s+=len+340+Math.random()*280;
@@ -10336,11 +10342,8 @@ function waterValidRange(lineId,ka,kb){
   /* 车站处（含站前后各 1km 范围）一律不允许生成桥 */
   for(const st of sts){ if(st.km>a-1&&st.km<b+1) return '区间内含车站，需避开车站（站前后各 1km）'; }
   const nd=ln.nodes||[];
-  for(let x=a;x<=b;x+=(b-a)/20){
-    const seg=[]; // 直道判定：区间内不能有弯道节点
-    for(const n of nd) if(n.km>=a&&n.km<=b&&String(n.curveAfter||'none')!=='none') return '区间内有弯道节点';
-    if(terrainAtKm(ln,x)!=='plain') return '区间内有非平原地形';
-  }
+  /* 直道判定：区间内不能有弯道节点。山地也允许水系，只要求直道。 */
+  for(const n of nd) if(n.km>=a&&n.km<=b&&String(n.curveAfter||'none')!=='none') return '区间内有弯道节点';
   return null;
 }
 function terrainAtKm(ln,km){
