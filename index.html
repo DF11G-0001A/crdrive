@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.6.4 · BUILD 1219-1318</title>
+<title>中国铁路模拟驾驶 v0.6.7 · BUILD 1219-1335</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -18,7 +18,10 @@
      v0.6.1：路网地图一键导出/导入（含全部地图与所辖线路），同名地图与同名线路覆盖
      v0.6.2：编辑水系——平原直道右键选两点生成跨河桥（桥体+栏杆+下凹河道），水面无树房楼
      v0.6.3：地图水系标识（桥图标+蓝水线，缩小隐藏），选中后 Delete 删除、撤销可恢复
-     v0.6.4：水系区间限定 0.2–2km；拖选时在绿线旁实时显示长度（越界标红） -->
+     v0.6.4：水系区间限定 0.2–2km；拖选时在绿线旁实时显示长度（越界标红）
+     v0.6.5：地图导出同步水系；水系最短放宽到 0.1km；存档恢复保留全部水系
+     v0.6.6：修复右键选点位置偏移——选点改沿实际路径并用 cum↔原始km 双向转换，与标识绘制对齐
+     v0.6.7：右键须落在白线附近 1km 内才识别；车站前后各 1km 内禁止生成桥 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -271,7 +274,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.6.4 · BUILD 1219-1318</div>
+<div class="sb-sub">RAIL SIM v0.6.7 · BUILD 1219-1335</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -6724,6 +6727,7 @@ function exportMapPack(){
       lines.push({ name:ln.name, maxSpeed:ln.maxSpeed||160,
         trackType:ln.trackType||'double', electrified:ln.electrified!==false,
         stations:clone(ln.stations), nodes:clone(ln.nodes||[]),
+        waters:clone(ln.waters||[]),
         map:{enabled:!!c.enabled, name:n, dir:c.dir} });
     }
     return { name:n, lines:lines };
@@ -10285,30 +10289,51 @@ bindMapCanvas(cv,()=>MAP_VIEW,true);
 /* ================= 编辑水系：地图右键选点 ================= */
 let WATER_EDIT_ON=false, WATER_PICK=0;
 function waterLineAt(wx,wy){
-  /* 在地图布局里找点击点最近的线路区间，返回 {lineId, kmA...} 用 cum 定位里程 */
+  /* 在地图【实际路径 path】上找最近点：必须和 waterAt（绘制标识）用同一条折线，
+     否则弯道处「站点直线」与「实际路径」分离，右键位置与识别出的里程会差很远。
+     path 点带 cum（累计 km），沿线段插值得到点击处的真实里程。 */
   const lay=MAP_LAYOUT_CACHE; if(!lay) return null;
   let best=null,bd=1e9;
   for(const L of lay.lines){
-    const sts=L.stations||[];
-    for(let i=0;i<sts.length-1;i++){
-      const a=sts[i],b=sts[i+1];
+    const path=L.path||[];
+    for(let i=0;i<path.length-1;i++){
+      const a=path[i],b=path[i+1];
       const dx=b.x-a.x,dy=b.y-a.y,len2=dx*dx+dy*dy;
       if(len2<1e-9) continue;
       let t=((wx-a.x)*dx+(wy-a.y)*dy)/len2; t=Math.max(0,Math.min(1,t));
       const px=a.x+t*dx,py=a.y+t*dy,d=Math.hypot(px-wx,py-wy);
-      if(d<bd){bd=d;best={key:L.key,t,a,b,kmA:a.km,kmB:b.km,cumA:a.cum,cumB:b.cum,d:d};}
+      if(d<bd){bd=d;best={key:L.key,t,a,b,cumA:a.cum,cumB:b.cum,d:d};}
     }
   }
-  return (best&&best.d<8)?best:null;
+  /* 右键必须落在白线（线路）附近 1km 内才识别，离太远不响应 */
+  return (best&&best.d<1)?best:null;
+}
+/* 地图累计里程 cum → 线路原始里程 km：用布局站点同时携带的 cum/km 做分段插值。
+   地图为了同名站拟合会平移/缩放里程（如首站 cum=0.9 但 km=0），
+   若直接把 cum 当 km 存进 waters，3D 桥位与校验都会错位。 */
+function mapCumToLineKm(L,cum){
+  const sts=(L&&L.stations)||[];
+  if(!sts.length) return cum;
+  if(sts.length===1) return sts[0].km;
+  for(let i=0;i<sts.length-1;i++){
+    const a=sts[i],b=sts[i+1];
+    const lo=Math.min(a.cum,b.cum),hi=Math.max(a.cum,b.cum);
+    if(cum>=lo-1e-9&&cum<=hi+1e-9){
+      const f=Math.abs(b.cum-a.cum)<1e-9?0:(cum-a.cum)/(b.cum-a.cum);
+      return a.km+(b.km-a.km)*f;
+    }
+  }
+  return cum<sts[0].cum?sts[0].km:sts[sts.length-1].km;
 }
 function waterValidRange(lineId,ka,kb){
   const ln=LINES[lineId]; if(!ln) return '线路不存在';
   const a=Math.min(ka,kb),b=Math.max(ka,kb);
   const len=b-a;
-  if(len<0.2-1e-9) return '区间太短（至少 0.2 km）';
+  if(len<0.1-1e-9) return '区间太短（至少 0.1 km）';
   if(len>2+1e-9)   return '区间太长（最多 2 km）';
   const sts=ln.stations||[];
-  for(const st of sts){ if(st.km>a-0.2&&st.km<b+0.2) return '区间内含车站，需避开车站'; }
+  /* 车站处（含站前后各 1km 范围）一律不允许生成桥 */
+  for(const st of sts){ if(st.km>a-1&&st.km<b+1) return '区间内含车站，需避开车站（站前后各 1km）'; }
   const nd=ln.nodes||[];
   for(let x=a;x<=b;x+=(b-a)/20){
     const seg=[]; // 直道判定：区间内不能有弯道节点
@@ -10344,8 +10369,10 @@ function terrainAtKm(ln,km){
     const wx=v.cx+(p.x-cv2.width/2)/v.zoom, wy=v.cy+(p.y-cv2.height/2)/v.zoom;
     const hit=waterLineAt(wx,wy);
     if(!hit){ mapToast('请在线路上右键（离线路太远）'); return; }
-    /* 用 cum 在线段内插值出该线路里程 km */
-    const km=hit.cumA+(hit.cumB-hit.cumA)*hit.t;
+    /* cum 插值 → 地图累计里程，再转成线路原始 km（waters 以原始 km 存储） */
+    const cum=hit.cumA+(hit.cumB-hit.cumA)*hit.t;
+    const L=MAP_LAYOUT_CACHE.lines.find(x=>x.key===hit.key);
+    const km=mapCumToLineKm(L,cum);
     const ln=LINES[hit.key];
     if(WATER_PICK===0){
       WATER_PICK=1; WATER_PENDING={key:hit.key,km:km};
@@ -10371,8 +10398,25 @@ let MAP_SEL_WATER=null;
 let WATER_START=null, WATER_HOVER=null;
 const WATER_EDIT_ZOOM=12;
 
+/* 线路原始 km → 地图累计 cum（mapCumToLineKm 的逆），用站点 cum/km 分段插值 */
+function mapLineKmToCum(L,km){
+  const sts=(L&&L.stations)||[];
+  if(!sts.length) return km;
+  if(sts.length===1) return sts[0].cum;
+  for(let i=0;i<sts.length-1;i++){
+    const a=sts[i],b=sts[i+1];
+    const lo=Math.min(a.km,b.km),hi=Math.max(a.km,b.km);
+    if(km>=lo-1e-9&&km<=hi+1e-9){
+      const f=Math.abs(b.km-a.km)<1e-9?0:(km-a.km)/(b.km-a.km);
+      return a.cum+(b.cum-a.cum)*f;
+    }
+  }
+  return km<sts[0].km?sts[0].cum:sts[sts.length-1].cum;
+}
 /* 线路里程 km → 地图坐标（沿 path 的 cum 插值），返回位置与单位切/法线 */
 function waterAt(lay,km){
+  /* waters 存的是线路原始 km；path 用地图累计 cum，先转换 */
+  km=mapLineKmToCum(lay,km);
   const path=lay.path||[];
   for(let i=0;i<path.length-1;i++){
     const a=path[i],b=path[i+1];
@@ -10431,16 +10475,18 @@ function drawMapWaterMarks(g,w,h,layout,v){
     if(WATER_PENDING){
       const hit=waterLineAt(WATER_HOVER.x,WATER_HOVER.y);
       if(hit&&hit.key===WATER_PENDING.key){
-        const hk=hit.cumA+(hit.cumB-hit.cumA)*hit.t;
+        const hcum=hit.cumA+(hit.cumB-hit.cumA)*hit.t;
+        const L=(MAP_LAYOUT_CACHE&&MAP_LAYOUT_CACHE.lines||[]).find(x=>x.key===hit.key);
+        const hk=mapCumToLineKm(L,hcum);
         lenKm=Math.abs(hk-WATER_PENDING.km); ok=true;
       }
     }
-    const label=lenKm.toFixed(2)+' km'+(ok?(lenKm<0.2?'（<0.2）':(lenKm>2?'（>2）':'')):'');
+    const label=lenKm.toFixed(2)+' km'+(ok?(lenKm<0.1?'（<0.1）':(lenKm>2?'（>2）':'')):'');
     const mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
     g.font='bold 13px sans-serif'; g.textAlign='center'; g.textBaseline='bottom';
     g.strokeStyle='rgba(0,0,0,0.85)'; g.lineWidth=3;
     g.strokeText(label,mx,my-8);
-    g.fillStyle=(ok&&lenKm>=0.2&&lenKm<=2)?'#4ade80':'#f87171';
+    g.fillStyle=(ok&&lenKm>=0.1&&lenKm<=2)?'#4ade80':'#f87171';
     g.fillText(label,mx,my-8);
     g.textAlign='left'; g.textBaseline='alphabetic';
     g.restore();
