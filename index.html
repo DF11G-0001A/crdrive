@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.6.9 · BUILD 1219-1716</title>
+<title>中国铁路模拟驾驶 v0.7.1 · BUILD 1224-1840</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -23,7 +23,9 @@
      v0.6.6：修复右键选点位置偏移——选点改沿实际路径并用 cum↔原始km 双向转换，与标识绘制对齐
      v0.6.7：右键须落在白线附近 1km 内才识别；车站前后各 1km 内禁止生成桥
      v0.6.8：「清除水域」改为清除当前选中的那一个（一次一个、可撤销）
-     v0.6.9：山地地形也可添加水系；生成隧道时避开水域，其余位置随机生成 -->
+     v0.6.9：山地地形也可添加水系；生成隧道时避开水域，其余位置随机生成
+     v0.7.0：栏杆移到数据盘之前绘制（数据盘在上层）；存档快照补全 _single/_side/_singleEndpoint/spdLim
+     v0.7.1：读档以最新任务+线路重建站点定义，存档仅回填运行进度，实现存档后改线路/任务自动同步 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -276,7 +278,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.6.9 · BUILD 1219-1716</div>
+<div class="sb-sub">RAIL SIM v0.7.1 · BUILD 1224-1840</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -5036,9 +5038,9 @@ function render(){
 
   drawAmbientOverlay();
   drawSignals();
+  drawWaterRailings();   /* 栏杆属 3D 场景，须在数据盘(HUD)之前画，不能遮挡数据盘 */
   drawLKJ();
   drawMessage();
-  drawWaterRailings();
   if(mapOpen){
     const lay=MAP_LAYOUT||mapPrepare(false);
     drawMapScene(ctx,W,H,lay,MAP_VIEW,mapPlayerPos(lay),true);
@@ -5604,6 +5606,8 @@ function captureSnapshot(){
       selected:!!st.selected,stop:!!st.stop,techStop:!!st.techStop,
       arr:st.arr,dep:st.dep,track:st.track,
       houseSide:st.houseSide,houseW:st.houseW,houseD:st.houseD,houseH:st.houseH,
+      _single:st._single,_side:st._side,_singleEndpoint:!!st._singleEndpoint,
+      spdLim:(st.spdLim!=null?st.spdLim:undefined),
       _cmdSent:!!st._cmdSent,_called:!!st._called,_radioSettled:!!st._radioSettled,
       _radioCmd:st._radioCmd||'',_radioPlayed:!!st._radioPlayed,
       _hiddenTech:!!st._hiddenTech,_depOverride:(st._depOverride==null?null:st._depOverride)
@@ -5643,14 +5647,32 @@ function restoreSnapshot(sv){
   buildScenery();
   trainNo=sv.trainNo||task.trainNo||'K000';
   direction=sv.direction||task.direction||'down';
-  currentStations=sv.stations.map(s=>{
-    const def=STATION_DEFS.find(d=>d.name===s.name);
-    const sch=(task.schedule||[]).find(e=>String(e.name||'').trim()===String(s.name||'').trim());
-    return Object.assign({},s,{center:def?def.center:s.center,
-      techStop:(s.techStop!=null)?!!s.techStop:(sch?!!sch.techStop:false),
-      capHalf:(s.capHalf!=null)?!!s.capHalf:(def?!!def.capHalf:false),
-      _singleEndpoint:def?!!def._singleEndpoint:!!s._singleEndpoint});
-  });
+  /* ★ 读档时以【最新任务 + 最新线路】重建站点定义，只把存档里的运行进度按站名合并回去。
+     否则存档后改了线路区间限速/时刻表/停站/股道，读档仍沿用旧的 sv.stations 快照，
+     与最新 INTERVALS/线路脱节（表现为"任务不随线路更新"）。 */
+  const savedByName={};
+  for(const s of (sv.stations||[])) savedByName[s.name]=s;
+  currentStations=(task.schedule||[]).map(e=>{
+    const def=STATION_DEFS.find(d=>d.name===e.name);
+    if(!def) return null;
+    const rs=savedByName[e.name];        // 该站的存档运行态（任务新增站则为 undefined）
+    const hiddenTech=!!(rs&&rs._hiddenTech);
+    return {
+      name:e.name, center:def.center, big:isTe(def), cls:def.cls, capHalf:!!def.capHalf,
+      selected: rs ? !!rs.selected : true,
+      stop: hiddenTech ? !!rs.stop : !!e.stop,
+      techStop: hiddenTech ? !!rs.techStop : !!e.techStop,
+      arr:e.arr, dep:e.dep, track:e.track||1,
+      _single:def._single, _side:def._side, _singleEndpoint:!!def._singleEndpoint,
+      houseSide:def.houseSide,houseW:def.houseW,houseD:def.houseD,houseH:def.houseH,
+      /* 运行进度：仅从存档带回，不被最新定义覆盖 */
+      _cmdSent:!!(rs&&rs._cmdSent), _called:!!(rs&&rs._called),
+      _radioSettled:!!(rs&&rs._radioSettled), _radioCmd:(rs&&rs._radioCmd)||'',
+      _radioPlayed:!!(rs&&rs._radioPlayed),
+      _hiddenTech:hiddenTech, _depOverride:(rs&&rs._depOverride!=null)?rs._depOverride:null
+    };
+  }).filter(x=>x);
+  if(currentStations.length<2){ alert('存档对应的任务时刻表与线路不匹配，无法读取'); return false; }
   trainPos=sv.trainPos; speed=sv.speed||0; throttle=0;
   VIA_SEGS=buildViaSegs(task); syncRouteState();
   gameTimeMin=sv.gameTimeMin; score=sv.score||0; elapsed=sv.elapsed||0;
