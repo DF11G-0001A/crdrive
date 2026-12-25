@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.7.4 · BUILD 1225-1910</title>
+<title>中国铁路模拟驾驶 v0.7.5 · BUILD 1225-2025</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -28,7 +28,8 @@
      v0.7.1：读档以最新任务+线路重建站点定义，存档仅回填运行进度，实现存档后改线路/任务自动同步
      v0.7.2：线路加站场规模属性（默认2台4线，新增2台6线），非五等非单线站站台外侧加股道，侧线停车随机3/5或4/6道并体现在调度命令与走向
      v0.7.3：规模下放到每站 st.scale（编辑器规模列，五等站禁用）；修侧线开点显示；外侧股道重画站台台体遮挡远侧股道
-     v0.7.4：任意股道都重画站台台体遮挡远侧股道；镜头朝向恒平行轨道；地图2台6线配线+黄色列车外侧走法；参考线100km车站变点/500km隐站名；外侧股道站台屏首行左向箭头 -->
+     v0.7.4：任意股道都重画站台台体遮挡远侧股道；镜头朝向恒平行轨道；地图2台6线配线+黄色列车外侧走法；参考线100km车站变点/500km隐站名；外侧股道站台屏首行左向箭头
+     v0.7.5：地图交界站股道号去重（不再重复多标）；全导入导出/存档同步最新字段，补另存为副本waters、新建/旧格式线路字段、全量备份导入机车元数据、putLine一致性判定纳入waters/scale/spdLim -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -281,7 +282,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.7.4 · BUILD 1225-1910</div>
+<div class="sb-sub">RAIL SIM v0.7.5 · BUILD 1225-2025</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -5459,7 +5460,8 @@ function newLine(){
   const newKey='line-'+Date.now();
   LINES[newKey]={ name:'新线路', maxSpeed:160,
     map:{enabled:false,name:MAP_DEFAULT_NAME,dir:'E'},
-    stations:[{name:'起点站',km:0,cls:'te',terrain:'plain',color:'green',curveAfter:'none'}] };
+    stations:[{name:'起点站',km:0,cls:'te',terrain:'plain',color:'green',scale:'4',curveAfter:'none'}],
+    nodes:[], waters:[] };
   saveLines();
   selLineKey=newKey;
   editorReturnPage='lines';
@@ -6641,7 +6643,8 @@ document.getElementById('line-saveas-btn').addEventListener('click',()=>{
     electrified:lm.electrified,
     map:clone(line.map||{enabled:false,name:MAP_DEFAULT_NAME,dir:'E'}),
     stations:JSON.parse(JSON.stringify(line.stations)),
-    nodes:NODE_DRAFT.nodes.map(n=>Object.assign({},n))
+    nodes:NODE_DRAFT.nodes.map(n=>Object.assign({},n)),
+    waters:clone(line.waters||[])
   };
   renumberNodes(LINES[newKey]);
   saveLines();
@@ -6931,6 +6934,24 @@ function sameStations(a,b){
   }
   return true;
 }
+/* 线路"已有且一致"判定除站名/km/最高速外，还需比对最新字段：
+   waters、每站 scale/spdLim/cls、trackType/electrified，避免导入改了水域或站场规模却被静默忽略。 */
+function sameLineExtras(a,b){
+  const wa=a.waters||[], wb=b.waters||[];
+  if(wa.length!==wb.length) return false;
+  for(let i=0;i<wa.length;i++){
+    if(Math.abs((wa[i].a||0)-(wb[i].a||0))>1e-6 || Math.abs((wa[i].b||0)-(wb[i].b||0))>1e-6) return false;
+  }
+  if((a.trackType||'double')!==(b.trackType||'double')) return false;
+  if((a.electrified!==false)!==(b.electrified!==false)) return false;
+  const sa=a.stations||[], sb=b.stations||[];
+  for(let i=0;i<sa.length;i++){
+    if((sa[i].scale||'4')!==(sb[i].scale||'4')) return false;
+    if(sa[i].spdLim!==sb[i].spdLim) return false;
+    if(sa[i].cls!==sb[i].cls) return false;
+  }
+  return true;
+}
 // 在同一条线路上找同名车次（大小写不敏感）
 function findTaskKey(lineKey, trainNo){
   const no = String(trainNo||'').toUpperCase();
@@ -6965,7 +6986,9 @@ function putLine(lineObj){
     return { key:key, msg:'线路「'+name+'」已新建' };
   }
   const cur = LINES[key];
-  if(sameStations(cur.stations, lineObj.stations) && (cur.maxSpeed||160)===(lineObj.maxSpeed||160)){
+  if(sameStations(cur.stations, lineObj.stations)
+     && (cur.maxSpeed||160)===(lineObj.maxSpeed||160)
+     && sameLineExtras(cur, lineObj)){
     return { key:key, msg:'线路「'+name+'」本地已有且一致，直接沿用' };
   }
   const ok = confirm('本地已有一条叫「'+name+'」的线路，但内容不一样。\n\n'+
@@ -7101,7 +7124,10 @@ function importBundlePack(pack){
       name:t.name, trainNo:t.trainNo||t.trainNo1||'',
       trainNo1:t.trainNo1||t.trainNo||'', trainNo2:t.trainNo2||'',
       direction:t.direction||'down',
-      startTime:t.startTime, via:via, schedule:t.schedule||[]
+      startTime:t.startTime, via:via, schedule:t.schedule||[],
+      locoModel:t.locoModel||'', locoNo:t.locoNo||'', locoOwner:t.locoOwner||'',
+      carModel:t.carModel||'', crew:t.crew||'',
+      trainOrigin:t.trainOrigin||'', trainTerminus:t.trainTerminus||''
     };
     nt++;
   }
@@ -7167,7 +7193,8 @@ function doImportPack(text){
   let key = findLineByName(legacy.name);
   if(key && !confirm('已有同名线路「'+legacy.name+'」，用导入的数据覆盖吗？')) return null;
   if(!key) key = uniqKey('line', k=>!!LINES[k]);
-  LINES[key] = { name:legacy.name, maxSpeed:160, stations:legacy.stations };
+  LINES[key] = { name:legacy.name, maxSpeed:160, stations:legacy.stations,
+                 nodes:[], waters:[], map:{enabled:false,name:MAP_DEFAULT_NAME,dir:'E'} };
   saveLines();
   selLineKey = key;
   refreshHome();
@@ -7892,6 +7919,7 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
   }
 
   const labeled=new Set();
+  const markedSt=new Set();   // 交界站同名同位只标一次股道号，避免两线重复标注
   const labelBoxes=[];
   /* 小比例下站名容易挤在一起：按屏幕矩形避让，撞上就顺次往下挪一行。
      依据的是屏幕距离而非车站等级——等级不影响地图绘制。 */
@@ -8014,6 +8042,9 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
         g.fillStyle='#ffffff'; g.fillRect(C.x-1.5,C.y-1.5,3,3);
         continue;
       }
+      /* 交界站（多条线路同名同位）股道号只标一次，避免重复多标 */
+      if(markedSt.has(key)) continue;
+      markedSt.add(key);
       const flip=(si%2===0)?1:-1;
       const lo=sideKm*2+10/Z;
       const tx=C.x+snx*lo*flip, ty=C.y+sny*lo*flip;
