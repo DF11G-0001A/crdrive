@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.7.1 · BUILD 1224-1840</title>
+<title>中国铁路模拟驾驶 v0.7.4 · BUILD 1225-1910</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -25,7 +25,10 @@
      v0.6.8：「清除水域」改为清除当前选中的那一个（一次一个、可撤销）
      v0.6.9：山地地形也可添加水系；生成隧道时避开水域，其余位置随机生成
      v0.7.0：栏杆移到数据盘之前绘制（数据盘在上层）；存档快照补全 _single/_side/_singleEndpoint/spdLim
-     v0.7.1：读档以最新任务+线路重建站点定义，存档仅回填运行进度，实现存档后改线路/任务自动同步 -->
+     v0.7.1：读档以最新任务+线路重建站点定义，存档仅回填运行进度，实现存档后改线路/任务自动同步
+     v0.7.2：线路加站场规模属性（默认2台4线，新增2台6线），非五等非单线站站台外侧加股道，侧线停车随机3/5或4/6道并体现在调度命令与走向
+     v0.7.3：规模下放到每站 st.scale（编辑器规模列，五等站禁用）；修侧线开点显示；外侧股道重画站台台体遮挡远侧股道
+     v0.7.4：任意股道都重画站台台体遮挡远侧股道；镜头朝向恒平行轨道；地图2台6线配线+黄色列车外侧走法；参考线100km车站变点/500km隐站名；外侧股道站台屏首行左向箭头 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -278,7 +281,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.7.1 · BUILD 1224-1840</div>
+<div class="sb-sub">RAIL SIM v0.7.4 · BUILD 1225-1910</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -520,6 +523,7 @@ Esc 暂停 / 继续
 <th style="width:21%">站名</th>
 <th style="width:13%">里程 km</th>
 <th style="width:10%">等级</th>
+<th style="width:9%">规模</th>
 <th style="width:8%">地形</th>
 <th style="width:8%">地表色</th>
 <th style="width:19%">到下一站弯道</th>
@@ -843,6 +847,7 @@ function loadLines() {
         if(st&&st.cls===undefined) st.cls = st.big ? 'te' : '5';
         if(st&&st.terrain===undefined) st.terrain = 'plain';
         if(st&&st.color===undefined) st.color = 'green';
+        if(st&&st.scale===undefined) st.scale = '4';   // 站场规模：'4'=2台4线(默认) | '6'=2台6线
         /* 站台/侧线所在侧固化成字段，3D 与地图从此读同一个 st.side */
         if(st&&st.side!==1&&st.side!==-1) st.side=stationSideOf(st,si);
       }
@@ -928,6 +933,7 @@ function buildLineSegments(line){
     if(!isNode){
       STATION_DEFS.push({
         name:st.name,center,big:isTe(st),cls:clsOf(st),km:st.km,capHalf:!!st.capHalf,
+        scale:st.scale||'4',
         /* 复合线路无 line.trackType，单线属性在每站 _srcSingle 上（见 buildCompositeLine）。
            始站/终站所属线路段是单线时，本站画成复线车站。 */
         _singleEndpoint: (st===_firstSt || st===_lastSt) &&
@@ -1117,7 +1123,10 @@ function getTrackNo(st,dir){
     : worldIsSingleAt(st?st.center:trainPos);
   if(single) return (st&&st.stop)?1:2;
   if(!st) return dir==='down'?1:2;
-  if(st.stop) return dir==='down'?3:4;
+  if(st.stop){
+    if(isSixTrackSt(st)) return dir==='down' ? (st._sidingOuter?5:3) : (st._sidingOuter?6:4);
+    return dir==='down'?3:4;
+  }
   return dir==='down'?1:2;
 }
 
@@ -1357,6 +1366,7 @@ function buildCompositeLine(task){
         curveAfter: cInfo.curve,
         curveAt: cInfo.at,
         spdLim: s.spdLim,   // 本站→下一站区间的自定义限速（透传给复合线路；不填随线路基础限速）
+        scale: s.scale||'4',   // 站场规模随本站透传（车站级属性）
         // 本站自身属性（交界站会被改写成复线） / 本站发出区间所属的属性
         _srcSingle:sng, _srcElec:elc, _outSingle:sng, _outElec:elc
       });
@@ -1523,6 +1533,40 @@ function sideOffsetForStation(s,st){
   const L=SW_OUT_END-PLAT_END;
   return SIDE_OFF*(1-smoothstep((dc-PLAT_END)/L));
 }
+/* ===== 站场规模：2台4线（默认） / 2台6线 =====
+   某站 st.scale='6' 时，除五等站、单线站外，站台外侧再增一股道：
+   下行侧线内→外 3道、5道；上行侧线内→外 4道、6道（正线仍 1/2 道）。
+   外侧股道从已分离的内侧股道斜向段引出、到站台段转正，位于站台外沿之外，不与站台重合。 */
+function lineScale(st){ return (st&&String(st.scale)==='6')?'6':'4'; }
+function isSixTrackSt(st){
+  if(!st) return false;
+  if(String(st.scale)!=='6') return false;
+  if(clsOf(st)==='5') return false;                 // 五等站不存在 2台6线配置
+  if(st._single||st._singleEndpoint||st.single) return false;  // 单线站无 2台6线
+  return true;
+}
+/* 外侧股道相对内侧股道的额外横向偏移（站台外侧安全净距） */
+function outerSideExtra(st){
+  return platW(st) + PLAT_SLOPE_W + 2*(0.7175+0.3);
+}
+/* 外侧股道中心相对线路中心的横移（含斜向引出/转正/收拢） */
+function outerSideOffsetForStation(s,st){
+  const dc=s-st.center, EX=outerSideExtra(st);
+  const base=sideOffsetForStation(s,st);
+  if(dc<=SW_IN_START||dc>=SW_OUT_END) return base;
+  const branchStart=SW_IN_START+0.35*(SW_IN_END-SW_IN_START);   // 内侧股道已分离后的斜向段
+  if(dc<branchStart) return base;                              // 尚未引出：与内侧股道重合
+  if(dc<SW_IN_END){const L=SW_IN_END-branchStart;return base+EX*smoothstep((dc-branchStart)/L);}
+  if(dc<PLAT_END) return base+EX;                              // 转正：平行站台，位于其外沿之外
+  const mergeEnd=SW_OUT_END-0.35*(SW_OUT_END-PLAT_END);
+  if(dc<mergeEnd){const L=mergeEnd-PLAT_END;return base+EX*(1-smoothstep((dc-PLAT_END)/L));}
+  return base;                                                 // 收拢回内侧股道
+}
+/* 摄像机/列车实际驶入的侧线横移（选中外侧股道时走外道） */
+function camSideOffsetForStation(s,st){
+  if(isSixTrackSt(st)&&st._sidingOuter) return outerSideOffsetForStation(s,st);
+  return sideOffsetForStation(s,st);
+}
 
 let appState='HOME';
 let direction='down';
@@ -1641,7 +1685,7 @@ function camSidingSign(st){
 function camOffsetAt(s){
   const bx=runBaseX(s);
   const st=activeSideStation(s);
-  const off=st?sideOffsetForStation(s,st):0;
+  const off=st?camSideOffsetForStation(s,st):0;
   const sd=st?camSidingSign(st):0;
   return bx+sd*off*sideFollow;
 }
@@ -2909,13 +2953,14 @@ function drawWireFunc(offsetFn,sA,sB){
   }
 }
 
-function drawSideWire(baseX,sign,st,sA,sB){
+function drawSideWire(baseX,sign,st,sA,sB,offFn){
   if(sB<=sA)return;
+  const getOff=offFn||sideOffsetForStation;
   const segs=Math.max(4,Math.ceil((sB-sA)/6));
   let prevP=null;
   for(let i=0;i<=segs;i++){
     const s=sA+(sB-sA)*i/segs;
-    const off=sideOffsetForStation(s,st);
+    const off=getOff(s,st);
     if(off<0.05){prevP=null;continue;}
     const p=projectTrack(baseX+sign*off,WIRE_Y,s);
     if(!p){prevP=null;continue;}
@@ -2975,6 +3020,8 @@ function drawStationGantryRange(sLow,sHigh){
     for(const leg of stationLegs(st)){
       const outer=leg.baseX+leg.sign*(SIDE_OFF+0.7175+0.3+platW(st));
       gHW=Math.max(gHW,Math.abs(outer)+0.5);
+      if(isSixTrackSt(st))
+        gHW=Math.max(gHW,Math.abs(leg.baseX)+outerSideOffsetForStation(st.center,st)+0.7175+0.5);
     }
     for(const [rs,re] of ranges){
       const sStart=Math.max(rs,sLow,rMin);
@@ -2997,6 +3044,8 @@ function drawSideWiresRange(sLow,sHigh){
     if(sEnd<=sStart)continue;
     if(!worldIsElecAt(st.center))continue;   // 非电气化：不画接触网
     for(const leg of stationLegs(st))drawSideWire(leg.baseX,leg.sign,st,sStart,sEnd);
+    if(isSixTrackSt(st)) for(const leg of stationLegs(st))
+      drawSideWire(leg.baseX,leg.sign,st,sStart,sEnd,outerSideOffsetForStation);
     if(isTe(st)){
       const sPS=Math.max(st.center+SW_IN_END,sLow,rMin);
       const sPE=Math.min(st.center+PLAT_END,sHigh,rMax);
@@ -3006,6 +3055,7 @@ function drawSideWiresRange(sLow,sHigh){
           for(const leg of stationLegs(st)){
             drawHanger(leg.baseX,s,TUN_H,WIRE_Y);
             drawHanger(leg.baseX+leg.sign*off,s,TUN_H,WIRE_Y);
+            if(isSixTrackSt(st)) drawHanger(leg.baseX+leg.sign*outerSideOffsetForStation(s,st),s,TUN_H,WIRE_Y);
           }
         }
       }
@@ -3441,10 +3491,11 @@ function drawBallast(){
       }
     }
   }
-  // 站内正线旁边的侧线：复线两侧各一，单线只在站房那一侧
+  // 站内正线旁边的侧线：复线两侧各一，单线只在站房那一侧；2台6线再加站台外侧股道
   for(const st of currentStations){
     if(Math.abs(trainPos-st.center)>700)continue;
     const sC=st.center+SW_IN_START,sD=st.center+SW_OUT_END;
+    const six=isSixTrackSt(st);
     for(const leg of stationLegs(st)){
       for(let i=0;i<50;i++){
         const s1=sC+(sD-sC)*i/50,s2=sC+(sD-sC)*(i+1)/50;
@@ -3454,6 +3505,14 @@ function drawBallast(){
           {offset:o1-1.5,y:0.004,s:s1},{offset:o1+1.5,y:0.004,s:s1},
           {offset:o2+1.5,y:0.004,s:s2},{offset:o2-1.5,y:0.004,s:s2}
         ],'#4d5055');
+        if(six){
+          const p1=leg.baseX+leg.sign*outerSideOffsetForStation(s1,st);
+          const p2=leg.baseX+leg.sign*outerSideOffsetForStation(s2,st);
+          fillPolyTrack([
+            {offset:p1-1.5,y:0.003,s:s1},{offset:p1+1.5,y:0.003,s:s1},
+            {offset:p2+1.5,y:0.003,s:s2},{offset:p2-1.5,y:0.003,s:s2}
+          ],'#4d5055');
+        }
       }
     }
   }
@@ -3492,6 +3551,10 @@ function drawSleepers(){
         for(const leg of stationLegs(st2)){
           const o=leg.baseX+leg.sign*off;
           sleeperBox(Math.min(leg.baseX-1.2,o-1.2),Math.max(leg.baseX+1.2,o+1.2),s,0.24);
+          if(isSixTrackSt(st2)){
+            const o2=leg.baseX+leg.sign*outerSideOffsetForStation(s,st2);
+            if(Math.abs(o2-off)>0.05) sleeperBox(o2-1.2,o2+1.2,s,0.24);
+          }
         }
       }
     }
@@ -3515,16 +3578,24 @@ function drawRails(){
     if(rg.single) drawPair(runBaseX((rg.s0+rg.s1)/2),rg.s0,rg.s1);  // 单线：只有这一股正线
     else{ drawPair(LX,rg.s0,rg.s1); drawPair(RX,rg.s0,rg.s1); }
   }
-  // 站内：正线旁的侧线钢轨（复线两侧各一，单线只在站房那一侧）
+  // 站内：正线旁的侧线钢轨（复线两侧各一，单线只在站房那一侧）；2台6线再加外侧股道
   for(const st of currentStations){
     if(Math.abs(trainPos-st.center)>700)continue;
     const sC=st.center+SW_IN_START,sD=st.center+SW_OUT_END;
+    const six=isSixTrackSt(st);
     for(const leg of stationLegs(st)){
       const oF=s=>leg.baseX+leg.sign*sideOffsetForStation(s,st);
       drawRailBand(s=>oF(s)-G,sC,sD,h,w,'#98a4b0');
       drawRailBand(s=>oF(s)-G,sC,sD,h+0.006,w*0.55,'#cfd8e3');
       drawRailBand(s=>oF(s)+G,sC,sD,h,w,'#98a4b0');
       drawRailBand(s=>oF(s)+G,sC,sD,h+0.006,w*0.55,'#cfd8e3');
+      if(six){
+        const oO=s=>leg.baseX+leg.sign*outerSideOffsetForStation(s,st);
+        drawRailBand(s=>oO(s)-G,sC,sD,h,w,'#98a4b0');
+        drawRailBand(s=>oO(s)-G,sC,sD,h+0.006,w*0.55,'#cfd8e3');
+        drawRailBand(s=>oO(s)+G,sC,sD,h,w,'#98a4b0');
+        drawRailBand(s=>oO(s)+G,sC,sD,h+0.006,w*0.55,'#cfd8e3');
+      }
     }
   }
 }
@@ -3571,7 +3642,9 @@ function drawPlatforms(){
   }
 }
 
-function drawOnePlatform(st){
+/* 站台台体（台面/压顶/内外立面/斜坡/安全线），不含站牌与雨棚。
+   外侧股道场景会在路床置顶之后重画一次台体，让站台遮住其另一侧的股道。 */
+function drawPlatformBody(st){
   const PH=platH(st),PW=platW(st);
   const sA=st.center+SW_IN_END,sB=st.center+PLAT_END;
   for(const leg of stationLegs(st)){
@@ -3637,6 +3710,16 @@ function drawOnePlatform(st){
         ],'#f5c518');
       }
     }
+  }
+}
+function drawOnePlatform(st){
+  drawPlatformBody(st);
+  const PH=platH(st);
+  for(const leg of stationLegs(st)){
+    const side=leg.sign, baseX=leg.baseX;
+    const oIn=s=>baseX+side*(sideOffsetForStation(s,st)+0.7175+0.3);
+    const oOut=s=>oIn(s)+side*platW(st);
+    const oMid=s=>(oIn(s)+oOut(s))/2;
     // 站牌：车站两头都要有。有雨棚悬吊在雨棚下，无雨棚立杆
     const sEndA=st.center+SW_IN_END, sEndB=st.center+PLAT_END;
     if(isTe(st)){
@@ -3691,7 +3774,9 @@ function drawCanopyCommon(st,legs,F,AABB,offK){
       const baseX=leg.baseX;
       const oIn=s=>baseX+side*(sideOffsetForStation(s,st)+offK);
       const oOut=s=>oIn(s)+side*PW;
-      const roofNear=oOut(sA)+side*0.8;              // 站台外侧
+      const roofNear=isSixTrackSt(st)
+        ? (baseX+side*(outerSideOffsetForStation(sA,st)+0.7175+0.8))  // 2台6线：扩到最外股道外
+        : (oOut(sA)+side*0.8);              // 站台外侧
       // 复线：越过对向正线；单线：只需跨过这一股正线
       const roofFar =st._single ? (baseX-side*0.8) : ((baseX===LX?RX:LX)-side*0.8);
       for(const [a,b] of segs)
@@ -3803,6 +3888,9 @@ function drawBigStation(st){
   let edge=0;
   for(const leg of legs)
     edge=Math.max(edge, Math.abs(leg.baseX)+SIDE_OFF+0.7175+0.3+PW+PLAT_SLOPE_W);
+  /* 2台6线：站台外侧还有一股道，雨棚与外壁须扩大到最外层股道之外 */
+  if(isSixTrackSt(st)) for(const leg of legs)
+    edge=Math.max(edge, Math.abs(leg.baseX)+outerSideOffsetForStation(st.center,st)+0.7175+0.8);
   /* 用户 2026-11-28：1.6 的间隙在 100 米外投影只有 7 像素，看上去墙就长在站台上。
      墙必须明显退到站台外面（+4.5 ≈ 22 米），才看得出「站台被包在隧道里」。 */
   const HW=edge+4.5;                    // 隧道侧墙
@@ -4070,14 +4158,9 @@ function updateCamera(dt){
   const w=trackToWorld(camOffset,trainPos);
   camWorldX=w.x;camWorldZ=w.z;
   const cl=centerLine(trainPos);
-  const st2=activeSideStation(trainPos);
-  let extraYaw=0;
-  if(st2){
-    const dOff=sideOffsetForStation(trainPos+1,st2)-sideOffsetForStation(trainPos-1,st2);
-    extraYaw=Math.atan(-dOff/2)*sideFollow*camSidingSign(st2);
-  }
-  const dirYaw=0;   // 行进恒为正向，摄像机始终朝前看
-  camHeading=cl.heading+extraYaw+dirYaw;
+  /* 镜头朝向始终平行于轨道：不再叠加侧线岔道引出/收拢段的偏航，
+     避免最外侧股道出站时镜头甩头（摄像机位置仍沿选定股道平移）。 */
+  camHeading=cl.heading;
 }
 
 function updatePhysics(dt){
@@ -4662,6 +4745,7 @@ function tempLimitSet(from,to,techStopEnd){
   if(techStopEnd){
     // 隐藏技停：按时刻表不显示、侧线停车、停稳后 2 分钟开车
     to._hiddenTech=true; to.stop=true; to.techStop=true; to._depOverride=null;
+    if(isSixTrackSt(to)) to._sidingOuter=Math.random()<0.5;
   }
   return true;
 }
@@ -5035,6 +5119,13 @@ function render(){
   drawBallast();
   drawSleepers();
   drawRails();
+  /* 2台6线：站台夹在内侧股道(3/4)与外侧股道(5/6)之间。路床置顶会把站台另一侧
+     的股道画到站台面上，故无论本务走哪一股道（中间四股道或最外侧股道），都重画
+     一次站台台体（不含站牌/雨棚），用近处站台遮挡远侧股道，符合远近透视。 */
+  for(const st of currentStations){
+    if(Math.abs(trainPos-st.center)>500) continue;
+    if(isSixTrackSt(st)) drawPlatformBody(st);
+  }
 
   drawAmbientOverlay();
   drawSignals();
@@ -5553,10 +5644,15 @@ function updateBoardPanel(){
   // 站牌：进入侧线即显示（四等及以上、非技停）
   const st=boardStationFor();
   if(st){
-    const now=(sidingEntryMin!=null)?sidingEntryMin:gameTimeMin;
-    const absDep=schedAbsMin(st.dep, now);
+    /* 站牌开点一律按本站图定开点显示；只有「本站就是上一停稳站」且图定开点
+       早于停稳后最少乘降时间时，才顺延到停稳时刻+2。绝不能用上一站的
+       sidingEntryMin 去算前方站开点（会造成开点胡扯）。 */
+    const absDep=schedAbsMin(st.dep, gameTimeMin);
     let shownDep=absDep;
-    if(sidingEntryMin!=null && (absDep-sidingEntryMin)<=4) shownDep=sidingEntryMin+4;  // 进侧线≤4分钟即按进侧线时间+4算开点
+    if(st===lastStoppedStation && sidingEntryMin!=null){
+      const earliest=sidingEntryMin+2;
+      if(shownDep<earliest) shownDep=earliest;
+    }
     const depStr=minToStr(shownDep);
     const stops=currentStations.filter(s=>s.stop);
     // 大屏"开往"优先用车次始发/终到站（与任务实际区段区分，例如 T7 北京西→成都西 但只开北京西→太原）；未填则退回任务实际起讫站
@@ -5565,8 +5661,11 @@ function updateBoardPanel(){
     const isTerminus=(st.name===endName);   // 到达站 = 车次终到站（或任务实际终到）→ 终到 / 到
     const yellow=(st.cls==='te'||st.cls==='1'||st.cls==='2');   // 特等/一等/二等：第二行黄色
     const red='#ff3b30', yel='#ffd60a';
-    const arrow=isTerminus?'':'　→';
-    sign.querySelector('.bs-line1').textContent=trainNo+'次　'+depStr+(isTerminus?'到':'开')+arrow;
+    const outerSiding=isSixTrackSt(st)&&!!st._sidingOuter;
+    const arrow=outerSiding?'← ':(isTerminus?'':'　→');
+    sign.querySelector('.bs-line1').textContent=outerSiding
+      ? (arrow+trainNo+'次　'+depStr+(isTerminus?'到':'开'))
+      : (trainNo+'次　'+depStr+(isTerminus?'到':'开')+arrow);
     sign.querySelector('.bs-line2').textContent=startName+'　'+(isTerminus?'终到':'开往')+'　'+endName;
     sign.querySelector('.bs-line3').textContent=st.name+'站欢迎您，祝您旅途愉快';
     sign.querySelector('.bs-line1').style.color=red;
@@ -5606,6 +5705,7 @@ function captureSnapshot(){
       selected:!!st.selected,stop:!!st.stop,techStop:!!st.techStop,
       arr:st.arr,dep:st.dep,track:st.track,
       houseSide:st.houseSide,houseW:st.houseW,houseD:st.houseD,houseH:st.houseH,
+      scale:st.scale||'4',_sidingOuter:!!st._sidingOuter,
       _single:st._single,_side:st._side,_singleEndpoint:!!st._singleEndpoint,
       spdLim:(st.spdLim!=null?st.spdLim:undefined),
       _cmdSent:!!st._cmdSent,_called:!!st._called,_radioSettled:!!st._radioSettled,
@@ -5663,6 +5763,7 @@ function restoreSnapshot(sv){
       stop: hiddenTech ? !!rs.stop : !!e.stop,
       techStop: hiddenTech ? !!rs.techStop : !!e.techStop,
       arr:e.arr, dep:e.dep, track:e.track||1,
+      scale:def.scale||'4', _sidingOuter:null,
       _single:def._single, _side:def._side, _singleEndpoint:!!def._singleEndpoint,
       houseSide:def.houseSide,houseW:def.houseW,houseD:def.houseD,houseH:def.houseH,
       /* 运行进度：仅从存档带回，不被最新定义覆盖 */
@@ -5672,6 +5773,11 @@ function restoreSnapshot(sv){
       _hiddenTech:hiddenTech, _depOverride:(rs&&rs._depOverride!=null)?rs._depOverride:null
     };
   }).filter(x=>x);
+  for(const st of currentStations){
+    const rs=savedByName[st.name];
+    if(rs&&rs._sidingOuter!=null) st._sidingOuter=!!rs._sidingOuter;
+    else if(isSixTrackSt(st)&&st.stop) st._sidingOuter=Math.random()<0.5;
+  }
   if(currentStations.length<2){ alert('存档对应的任务时刻表与线路不匹配，无法读取'); return false; }
   trainPos=sv.trainPos; speed=sv.speed||0; throttle=0;
   VIA_SEGS=buildViaSegs(task); syncRouteState();
@@ -5683,6 +5789,7 @@ function restoreSnapshot(sv){
   pantographUp=!!sv.pantographUp;
   startSignalGreenDelay=(sv.startSignalGreenDelay==null?-1:sv.startSignalGreenDelay);
   lastStoppedStation=sv.lastStation?(currentStations.find(x=>x.name===sv.lastStation)||null):null;
+  sidingEntryMin=null;   // 读档不沿用旧的运行态进侧线时刻，站牌开点按图定显示
   checkStopLocked=false; gameOver=false; message=''; messageTimer=0;
   radioHolding=false;radioToken++;radioPlaying=false;radioIdle();
   /* 临时限速状态还原：站对象用名字在当前 currentStations 里找回 */
@@ -5788,11 +5895,13 @@ function startGame(){
       arr:e.arr,dep:e.dep,track:e.track||1,
       _cmdSent:false,_called:false,_radioSettled:false,_radioCmd:'',_radioPlayed:false,
       _hiddenTech:false,_depOverride:null,
+      scale:def.scale||'4',_sidingOuter:false,
       _single:def._single,_side:def._side,_singleEndpoint:!!def._singleEndpoint,
       houseSide:def.houseSide,houseW:def.houseW,
       houseD:def.houseD,houseH:def.houseH
     };
   }).filter(x=>x);
+  for(const st of currentStations) if(isSixTrackSt(st)&&st.stop) st._sidingOuter=Math.random()<0.5;
   if(currentStations.length<2){alert('时刻表与线路不匹配');return;}
   let candidate=null;
   for(const st of currentStations)if(st.stop){candidate=st;break;}
@@ -6326,6 +6435,13 @@ function renderLineTable(line){
       '<select data-k="st" data-i="'+idx+'" data-f="cls" style="width:100%;padding:3px">'+
         STATION_CLASSES.map(c=>{const cur=(d.cls||(d.big?'te':'5'))+(d.capHalf?'h':'');return '<option value="'+c+'" '+(cur===c?'selected':'')+'>'+CLASS_LABELS[c]+'</option>';}).join('')+
       '</select>';
+    const scaleCell=isNode?'<span style="color:#64748b">—</span>':
+      ((d.cls||(d.big?'te':'5'))==='5'
+        ?'<span style="color:#64748b" title="五等站无2台6线">—</span>'
+        :'<select data-k="st" data-i="'+idx+'" data-f="scale" style="width:100%;padding:3px">'+
+          '<option value="4" '+((d.scale||'4')==='4'?'selected':'')+'>2台4线</option>'+
+          '<option value="6" '+(d.scale==='6'?'selected':'')+'>2台6线</option>'+
+        '</select>');
     const terrainCell=isNode?'<span style="color:#64748b">—</span>':
       '<select data-k="st" data-i="'+idx+'" data-f="terrain" style="width:100%;padding:3px">'+
         '<option value="plain" '+((d.terrain||'plain')==='plain'?'selected':'')+'>平原</option>'+
@@ -6340,7 +6456,7 @@ function renderLineTable(line){
     const spdCell=isNode?'<span style="color:#64748b">—</span>':
       '<input type="number" data-k="st" data-i="'+idx+'" data-f="spdLim" value="'+(d.spdLim!=null?d.spdLim:'')+'" min="0" step="1" placeholder="随线路" style="width:100%;padding:3px">';
     tr.innerHTML=
-      '<td>'+nameCell+'</td><td>'+kmCell+'</td><td>'+midCell+'</td><td>'+terrainCell+'</td><td>'+colorCell+'</td>'+
+      '<td>'+nameCell+'</td><td>'+kmCell+'</td><td>'+midCell+'</td><td>'+scaleCell+'</td><td>'+terrainCell+'</td><td>'+colorCell+'</td>'+
       '<td>'+curveCell+'</td><td>'+spdCell+'</td>'+
       '<td style="text-align:center;white-space:nowrap">'+
         '<button class="btn ibtn" data-ins="'+r.kind+':'+idx+':before" title="在前方插入">前+</button> '+
@@ -6362,7 +6478,10 @@ function renderLineTable(line){
         if(v.endsWith('h')){ half=true; v=v.slice(0,-1); }
         obj.cls=v;
         if(half) obj.capHalf=true; else delete obj.capHalf;
+        if(v==='5') obj.scale='4';   // 五等站退回 2台4线
+        if(LINES[editingLineKey]) renderLineTable(LINES[editingLineKey]);  // 刷新规模列可用性
       }
+      else if(f==='scale'&&k==='st') obj.scale=e.target.value;
       else if(f==='km') obj.km=+e.target.value||0;
       else if(f==='spdLim') obj.spdLim=(e.target.value!=='')?(+e.target.value):undefined;
       else if(f==='curveAfter'){ obj.curveAfter=e.target.value; delete obj.curveAt; }
@@ -7244,12 +7363,28 @@ function sidingFrac(dc){
   if(dc< MAP_SIDING_FLAT) return 1;
   return 1-smoothstep((dc-MAP_SIDING_FLAT)/(MAP_SIDING_HALF-MAP_SIDING_FLAT));
 }
+/* 2台6线外侧股道(5/6)的额外引出比例：从内侧股道斜向段引出、站台段转正、出站收拢 */
+function outerSidingFrac(dc){
+  if(dc<=-MAP_SIDING_HALF||dc>=MAP_SIDING_HALF) return 0;
+  const br=-MAP_SIDING_HALF+0.35*(MAP_SIDING_HALF-MAP_SIDING_FLAT);   // -145
+  const me= MAP_SIDING_HALF-0.35*(MAP_SIDING_HALF-MAP_SIDING_FLAT);   // +145
+  if(dc<br) return 0;
+  if(dc<-MAP_SIDING_FLAT) return smoothstep((dc-br)/(-MAP_SIDING_FLAT-br));
+  if(dc< MAP_SIDING_FLAT) return 1;
+  if(dc<me) return 1-smoothstep((dc-MAP_SIDING_FLAT)/(me-MAP_SIDING_FLAT));
+  return 0;
+}
+/* 参考线公里数（与比例尺 nice 一致）：100km 车站变点、500km 站名全隐 */
+function mapRefKm(v){ const kmLen=(80/v.zoom); return [0.5,1,2,5,10,20,50,100,200,500].find(x=>x>=kmLen)||1000; }
 /* 车站配线图：与游戏 stationLegs 一致，等级不参与。
    复线 = 2 条正线(1/2道) + 左右各 1 条侧线(3/4道)；单线 = 1 正线(2道) + 1 侧线(1道)。
    所有车站用同一套模板，形状一模一样。 */
 function sidingLegsOf(st,single){
-  return single ? [{base:0,sign:st.side,no:1}]
-                : [{base:-1,sign:-1,no:3},{base:1,sign:1,no:4}];
+  if(single) return [{base:0,sign:st.side,no:1,outer:false}];
+  const legs=[{base:-1,sign:-1,no:3,outer:false},{base:1,sign:1,no:4,outer:false}];
+  if(isSixTrackSt(st))
+    legs.push({base:-1,sign:-1,no:5,outer:true},{base:1,sign:1,no:6,outer:true});
+  return legs;
 }
 
 /* 复刻 buildLineSegments 的平面几何（纯函数，不碰全局 SEGMENTS）。
@@ -7304,6 +7439,7 @@ function buildMapLineGeom(line){
     straight(halfStraight);
     if(!isNode){
       stations.push({ name:String(st.name||'').trim(), km:+st.km||0, cls:st.cls||'5',
+                      scale:st.scale||'4',
                       cum:cum, x:x, y:z, h:h,
                       side:stationSideOf(st,i),
                       /* 单线线路始末站复线化：首尾站画成复线车站（4股道+双侧站台），
@@ -7491,7 +7627,7 @@ function buildMapLayout(mapName, forceKeys, firstKey){
     const tdir=h=>({x:-Math.sin(h+phi), y:Math.cos(h+phi)});
     const localSt=geom.stations.map(st=>{
       const q=tr(st), d=tdir(st.h);
-      return { name:st.name, km:st.km, cls:st.cls, cum:q.cum,
+      return { name:st.name, km:st.km, cls:st.cls, scale:st.scale, cum:q.cum,
                x:q.x, y:q.y, dx:d.x, dy:d.y,
                side:st.side, single:st.single };
     });
@@ -7704,6 +7840,8 @@ function mapPlayerPos(layout){
     if(frac>0.001){
       trk.side=frac;
       trk.sideSign=trk.single?(gst._side||-1):leftSign;
+      if(isSixTrackSt(gst)&&gst._sidingOuter)
+        trk.outerFrac=clamp(outerSidingFrac(trainPos-gst.center),0,1);
     }
   }
   return { x:p0.x+(p1.x-p0.x)*u, y:p0.y+(p1.y-p0.y)*u,
@@ -7734,6 +7872,9 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
      切勿把屏幕像素直接加到 km 坐标上——放大后股道会被拉成横贯画面的长线。 */
   const gapKm=Math.max(2.5/Z,MAP_TRACK_GAP);
   const sideKm=Math.max(4/Z,MAP_SIDE_GAP);
+  const platKm=Math.max(2.6/Z,0.12);
+  const outerExtraKm=platKm+Math.max(1.2/Z,0.25);   // 外侧股道相对内侧股道的额外横移（越过站台）
+  const refKm=mapRefKm(v);
   const fs=clamp(Z*1.05,9,15);
   const detailAll=Z>=14;        // 逐股道标注「xx站x道」
 
@@ -7825,6 +7966,18 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
       const snx=(st.nx!==undefined)?st.nx:-st.dy;   // 站点法线 = 3D offset 正方向
       const sny=(st.ny!==undefined)?st.ny:st.dx;
       const C=P(st.x,st.y);
+      const key=st.name+'@'+Math.round(st.x)+','+Math.round(st.y);
+      /* 参考线 ≥100km：所有车站简化为一个点；≥500km：站名也不显示 */
+      if(refKm>=100){
+        if(labeled.has(key)) continue;
+        labeled.add(key);
+        g.fillStyle='#ffffff'; g.beginPath(); g.arc(C.x,C.y,2.6,0,Math.PI*2); g.fill();
+        if(refKm<500){
+          g.font='bold 10px sans-serif'; g.textAlign='left'; g.textBaseline='bottom';
+          placeLabel(st.name, C.x+5, C.y-3, '#ffe08a', 10);
+        }
+        continue;
+      }
       const legs=sidingLegsOf(st,st.single);
       for(const leg of legs){
         const base=st.single?0:leg.base*gapKm/2;
@@ -7832,15 +7985,15 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
         for(let i=0;i<=N;i++){
           const dc=-MAP_SIDING_HALF+(2*MAP_SIDING_HALF)*i/N;   // 世界单位
           const t=dc/MAP_WORLD_PER_KM;                          // 转成 km
-          const lat=base+leg.sign*sideKm*sidingFrac(dc);
+          const lat=base+leg.sign*(sideKm*sidingFrac(dc)+(leg.outer?outerExtraKm*outerSidingFrac(dc):0));
           pts.push({x:st.x+st.dx*t+snx*lat, y:st.y+st.dy*t+sny*lat});
         }
         g.strokeStyle='#ffffff'; g.lineWidth=Math.max(1,lineW*0.85);
         strokePts(pts);
         /* 站台：和实体一样贴在侧线【外侧】，同一条 leg.sign 驱动。
-           只画 3D 里那一段平行站台（±MAP_SIDING_FLAT），浅灰、克制。 */
-        if(Z>=2.5){
-          const platKm=Math.max(2.6/Z,0.12);
+           只画 3D 里那一段平行站台（±MAP_SIDING_FLAT），浅灰、克制。
+           外侧股道腿不再画站台（站台已由内侧腿画出）。 */
+        if(!leg.outer && Z>=2.5){
           const latP=base+leg.sign*(sideKm+platKm*0.95);
           const half=MAP_SIDING_FLAT/MAP_WORLD_PER_KM;
           const q0=P(st.x-st.dx*half+snx*latP, st.y-st.dy*half+sny*latP);
@@ -7854,10 +8007,8 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
         }
       }
 
-      /* 股道号与游戏 getTrackNo 一致：复线 1/2 正线 + 3/4 侧线；单线 2 正线 + 1 侧线 */
-      const key=st.name+'@'+Math.round(st.x)+','+Math.round(st.y);
-      if(labeled.has(key)) continue;
-      labeled.add(key);
+      /* 股道号与游戏 getTrackNo 一致：复线 1/2 正线 + 3/4 侧线；2台6线再加 5/6 外侧股道 */
+      const six=isSixTrackSt(st)&&!st.single;
       /* 缩到 2px/km 以下：只标四等及以上车站，五等站只留一个小白点 */
       if(Z<2 && st.cls==='5'){
         g.fillStyle='#ffffff'; g.fillRect(C.x-1.5,C.y-1.5,3,3);
@@ -7868,7 +8019,7 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
       const tx=C.x+snx*lo*flip, ty=C.y+sny*lo*flip;
       g.textAlign='left'; g.textBaseline='bottom';
       const bigFont='bold '+Math.max(10,fs+1)+'px sans-serif';
-      const nos=st.single?[2,1]:[1,2,3,4];
+      const nos=st.single?[2,1]:(six?[1,2,3,4,5,6]:[1,2,3,4]);
       if(detailAll){
         g.font=bigFont; g.fillStyle='#ffe08a'; g.fillText(st.name, tx, ty);
         /* 每条股道的名字直接标在【它自己的股道线】上：
@@ -7877,7 +8028,10 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
         const smallF=Math.max(9,fs);
         const lats=st.single
           ? [0, st.side*sideKm]
-          : [-gapKm/2, gapKm/2, -gapKm/2-sideKm, gapKm/2+sideKm];
+          : (six
+            ? [-gapKm/2, gapKm/2, -gapKm/2-sideKm, gapKm/2+sideKm,
+               -gapKm/2-sideKm-outerExtraKm, gapKm/2+sideKm+outerExtraKm]
+            : [-gapKm/2, gapKm/2, -gapKm/2-sideKm, gapKm/2+sideKm]);
         for(let t=0;t<nos.length;t++){
           const q=P(st.x+snx*lats[t], st.y+sny*lats[t]);
           g.fillStyle='#93c5fd'; g.fillRect(q.x-1.5,q.y-1.5,3,3);   // 股道上的锚点
@@ -7885,7 +8039,7 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
         }
       }else{
         g.font=bigFont;
-        placeLabel(st.name+'站 '+(st.single?'1-2道':'1-4道'), tx, ty,
+        placeLabel(st.name+'站 '+(st.single?'1-2道':(six?'1-6道':'1-4道')), tx, ty,
                    '#ffe08a', Math.max(10,fs+1));
       }
     }
@@ -7923,7 +8077,7 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
     const trk=player.track||{single:false,base:0,side:0,sideSign:0};
     let lat=0;
     if(trk.single) lat=(trk.sideSign||0)*sideKm*(trk.side||0);
-    else lat=(trk.base||0)*gapKm/2+(trk.sideSign||0)*sideKm*(trk.side||0);
+    else lat=(trk.base||0)*gapKm/2+(trk.sideSign||0)*(sideKm*(trk.side||0)+outerExtraKm*(trk.outerFrac||0));
     const nx=-player.dy, ny=player.dx;
     const p=P(player.x+nx*lat, player.y+ny*lat);
     /* 车体：沿股道方向的一个对称圆角矩形。列车不分头尾，故不画任何车头标记。 */
@@ -8004,7 +8158,7 @@ function drawMapHud(g,w,h,layout,v){
 /* 比例尺（驾驶地图与路网地图编辑页共用） */
 function drawMapScaleBar(g,w,h,v){
   const kmLen=(80/v.zoom);
-  const nice=[0.5,1,2,5,10,20,50,100,200,500].find(x=>x>=kmLen)||1000;
+  const nice=mapRefKm(v);
   const px=nice*v.zoom;
   g.save();
   g.strokeStyle='#94a3b8'; g.lineWidth=2;
