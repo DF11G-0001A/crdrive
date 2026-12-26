@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.7.5 · BUILD 1225-2025</title>
+<title>中国铁路模拟驾驶 v0.7.7 · BUILD 1226-0835</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -29,7 +29,9 @@
      v0.7.2：线路加站场规模属性（默认2台4线，新增2台6线），非五等非单线站站台外侧加股道，侧线停车随机3/5或4/6道并体现在调度命令与走向
      v0.7.3：规模下放到每站 st.scale（编辑器规模列，五等站禁用）；修侧线开点显示；外侧股道重画站台台体遮挡远侧股道
      v0.7.4：任意股道都重画站台台体遮挡远侧股道；镜头朝向恒平行轨道；地图2台6线配线+黄色列车外侧走法；参考线100km车站变点/500km隐站名；外侧股道站台屏首行左向箭头
-     v0.7.5：地图交界站股道号去重（不再重复多标）；全导入导出/存档同步最新字段，补另存为副本waters、新建/旧格式线路字段、全量备份导入机车元数据、putLine一致性判定纳入waters/scale/spdLim -->
+     v0.7.5：地图交界站股道号去重（不再重复多标）；全导入导出/存档同步最新字段，补另存为副本waters、新建/旧格式线路字段、全量备份导入机车元数据、putLine一致性判定纳入waters/scale/spdLim
+     v0.7.6：二等及以上 2台6线 车站旁高楼楼顶 25% 概率红底白字横幅「xx欢迎您」
+     v0.7.7：补齐 2台6线 最外侧股道接触网——生效版 drawSideWire 补 offFn 参数，接收 outerSideOffsetForStation -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -282,7 +284,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.7.5 · BUILD 1225-2025</div>
+<div class="sb-sub">RAIL SIM v0.7.7 · BUILD 1226-0835</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -1878,8 +1880,8 @@ function buildScenery(){
             w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
           s+=15+Math.random()*22;
         }else{
-          SCENERY.push({type:'cityBuilding',s,side,offset:18+Math.random()*80,
-            w:8+Math.random()*10,h:18+Math.random()*35,d:8+Math.random()*10});
+          pushCityBuilding(s,side,18+Math.random()*80,
+            8+Math.random()*10,18+Math.random()*35,8+Math.random()*10);
           s+=22+Math.random()*28;
         }
       }else if(townRank!==null && townRank<=4){
@@ -1911,8 +1913,8 @@ function buildScenery(){
           w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
         s+=15+Math.random()*22;
       }else{                                       // 灰色高楼房
-        SCENERY.push({type:'cityBuilding',s,side,offset:18+Math.random()*80,
-          w:8+Math.random()*10,h:18+Math.random()*35,d:8+Math.random()*10});
+        pushCityBuilding(s,side,18+Math.random()*80,
+          8+Math.random()*10,18+Math.random()*35,8+Math.random()*10);
         s+=22+Math.random()*28;
       }
     }else{
@@ -1947,6 +1949,25 @@ function nearTallTownRank(s){
 }
 // 灰色高楼房只在四等及以上（te/1/2/3/4）车站附近出现，五等站与野外没有
 function nearTallTownStation(s){ return nearTallTownRank(s)!==null; }
+/* 楼顶欢迎横幅：找 s 附近（700 世界单位）等级二等及以上（te/1/2）且为 2台6线 的最近车站。
+   只有这类车站旁边的高楼才挂「xx欢迎您」红底白字横幅。 */
+function nearBannerStation(s){
+  let best=null,bd=1e9;
+  for(const st of STATION_DEFS){
+    if(stationRank(clsOf(st))>2) continue;      // 二等及以上
+    if(!isSixTrackSt(st)) continue;             // 必须 2台6线
+    const d=Math.abs(s-st.center);
+    if(d<700 && d<bd){ bd=d; best=st; }
+  }
+  return best;
+}
+/* 生成一栋灰色高楼；若它旁边是二等及以上 2台6线 车站，25% 概率在楼顶挂「xx欢迎您」横幅。
+   横幅文字在生成时固定下来（存 banner），避免每帧随机闪烁、读档一致。 */
+function pushCityBuilding(s,side,offset,w,h,d){
+  const bst=nearBannerStation(s);
+  const banner=(bst && Math.random()<0.25) ? bst.name : null;
+  SCENERY.push({type:'cityBuilding',s,side,offset,w,h,d,banner});
+}
 
 // ============ 地形系统：区间着色 / 山地 / 隧道 ============
 let _inTunnel=false;    // 当前是否处于隧道内（用于隧道内变暗）
@@ -2801,6 +2822,30 @@ function drawCityBuilding(obj){
   const oC=obj.side*obj.offset;
   const oL=oC-obj.w/2,oR=oC+obj.w/2;
   drawAABB(obj.s,obj.d,oL,oR,0,obj.h,'#8a929c','#5a6168','#70787f','#3a6a9c');
+  if(obj.banner) drawRoofBanner(obj,oC);
+}
+/* 楼顶红底白字横幅「xx欢迎您」：屏幕对齐（billboard，文字始终正对司机、水平可读），
+   尺寸按 FOCAL/z 近大远小，随楼体一同按距离落笔，不破坏既有遮挡层次。 */
+function drawRoofBanner(obj,oC){
+  const txt=String(obj.banner)+'欢迎您';
+  const bhWorld=2.2, bwWorld=Math.max(obj.w,obj.d)*0.95;
+  const top=projectTrack(oC,obj.h+bhWorld,obj.s);
+  const bot=projectTrack(oC,obj.h,obj.s);
+  if(!top||!bot)return;
+  const cx=(top.x+bot.x)/2, cy=(top.y+bot.y)/2;
+  const hPx=Math.abs(bot.y-top.y), wPx=bwWorld*FOCAL/top.z;
+  if(wPx<12||hPx<6)return;                 // 太远看不清就不画
+  const x=cx-wPx/2, y=cy-hPx/2;
+  ctx.fillStyle='#c62828'; ctx.fillRect(x,y,wPx,hPx);
+  ctx.strokeStyle='#fff'; ctx.lineWidth=Math.max(0.6,Math.min(1.4,hPx*0.06));
+  ctx.strokeRect(x,y,wPx,hPx);
+  const fs=Math.min(hPx*0.62,wPx/(txt.length*1.02));
+  if(fs>=5){
+    ctx.fillStyle='#fff'; ctx.font='bold '+fs+'px sans-serif';
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(txt,cx,cy);
+    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+  }
 }
 
 function drawAABB(sC,depth,oL,oR,yB,yT,cf,cb,cs,winColor){
@@ -10059,14 +10104,15 @@ function drawWireFunc(offsetFn,sA,sB){
   });
 }
 
-function drawSideWire(baseX,sign,st,sA,sB){
+function drawSideWire(baseX,sign,st,sA,sB,offFn){
   if(sB<=sA)return;
+  const getOff=offFn||sideOffsetForStation;
   const segs=Math.max(4,Math.ceil((sB-sA)/6));
   const pts=[];
   let prevP=null;
   for(let i=0;i<=segs;i++){
     const s=sA+(sB-sA)*i/segs;
-    const off=sideOffsetForStation(s,st);
+    const off=getOff(s,st);
     if(off<0.05){prevP=null;continue;}
     const p=projectTrack(baseX+sign*off,WIRE_Y,s);
     if(!p){prevP=null;continue;}
