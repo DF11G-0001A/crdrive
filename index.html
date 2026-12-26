@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.7.7 · BUILD 1226-0835</title>
+<title>中国铁路模拟驾驶 v0.7.8 · BUILD 1226-1130</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -31,7 +31,8 @@
      v0.7.4：任意股道都重画站台台体遮挡远侧股道；镜头朝向恒平行轨道；地图2台6线配线+黄色列车外侧走法；参考线100km车站变点/500km隐站名；外侧股道站台屏首行左向箭头
      v0.7.5：地图交界站股道号去重（不再重复多标）；全导入导出/存档同步最新字段，补另存为副本waters、新建/旧格式线路字段、全量备份导入机车元数据、putLine一致性判定纳入waters/scale/spdLim
      v0.7.6：二等及以上 2台6线 车站旁高楼楼顶 25% 概率红底白字横幅「xx欢迎您」
-     v0.7.7：补齐 2台6线 最外侧股道接触网——生效版 drawSideWire 补 offFn 参数，接收 outerSideOffsetForStation -->
+     v0.7.7：补齐 2台6线 最外侧股道接触网——生效版 drawSideWire 补 offFn 参数，接收 outerSideOffsetForStation
+     v0.7.8：站台背面剔除——drawPlatformBody 各面只在外法线朝向相机时绘制，站台另一侧的墙不再透出台面 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -284,7 +285,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.7.7 · BUILD 1226-0835</div>
+<div class="sb-sub">RAIL SIM v0.7.8 · BUILD 1226-1130</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -3688,6 +3689,12 @@ function drawPlatforms(){
   }
 }
 
+/* 站台面背面剔除判定：给定面中心（横向 offset、高度 y、里程 s）与外法线 (nx,ny,nz)，
+   外法线指向相机（点积 > 0）才画。法线由几何语义显式给出，不依赖顶点绕向。 */
+function platFaceVis(offC,yC,s,nx,ny,nz){
+  const c=trackToWorld(offC,s);
+  return nx*(camWorldX-c.x)+ny*(CAM_Y-yC)+nz*(camWorldZ-c.z)>0;
+}
 /* 站台台体（台面/压顶/内外立面/斜坡/安全线），不含站牌与雨棚。
    外侧股道场景会在路床置顶之后重画一次台体，让站台遮住其另一侧的股道。 */
 function drawPlatformBody(st){
@@ -3733,13 +3740,30 @@ function drawPlatformBody(st){
       {offset:oIn(sB),y:PH,s:sB},{offset:oOut(sB),y:PH,s:sB},
       {offset:oSlp(sB),y:0,s:sB},{offset:oIn(sB),y:0,s:sB}
     ],FC.eb);
+    /* 背面剔除：站台是实心梯形柱体，不是透明的。每个面只在其【外法线朝向相机】时绘制，
+       否则背对相机的另一侧站台墙会因深度排序偶尔透出台面（用户 2026-12-26 报的透视问题）。
+       法线方向按几何语义显式给定（见 platFaceVis），不依赖顶点绕向。 */
     for(const [a,b] of segs){
-      /* 立体顺序：外斜坡 → 台面 → 压顶 → 内立面（深度键按各自实际距离入队） */
-      dSlp(a,b);dTop(a,b);dCap(a,b);dIn(a,b);
+      const sMid=(a+b)/2;
+      const w0=trackToWorld(0,sMid), wO=trackToWorld(1,sMid);
+      const ox=wO.x-w0.x, oz=wO.z-w0.z;      // offset 增加方向（世界）
+      /* 外斜坡：外法线 side*PH*O + PLAT_SLOPE_W*Y（朝外并向上） */
+      if(platFaceVis((oOut(sMid)+oSlp(sMid))/2, PH/2, sMid,
+                     side*PH*ox, PLAT_SLOPE_W, side*PH*oz)) dSlp(a,b);
+      /* 台面 + 压顶朝上（CAM_Y 恒高于站台 PH），恒可见 */
+      dTop(a,b);dCap(a,b);
+      /* 内立面：外法线 -side*O（朝轨道中心） */
+      if(platFaceVis(oIn(sMid), PH/2, sMid, -side*ox, 0, -side*oz)) dIn(a,b);
     }
-    /* 端面各画一次 */
-    if(trainPos<sA-0.5){dEB();dEA();}
-    else if(trainPos>sB+0.5){dEA();dEB();}
+    /* 端面：近端法线 -T、远端法线 +T，只画朝向相机的那个 */
+    {
+      const w0=trackToWorld(0,sA), wN=trackToWorld(0,sA+1);
+      const tx=wN.x-w0.x, tz=wN.z-w0.z;
+      const cA=trackToWorld((oIn(sA)+oOut(sA))/2,sA);
+      if(-tx*(camWorldX-cA.x)-tz*(camWorldZ-cA.z)>0) dEA();
+      const cB=trackToWorld((oIn(sB)+oOut(sB))/2,sB);
+      if(tx*(camWorldX-cB.x)+tz*(camWorldZ-cB.z)>0) dEB();
+    }
     const dMin=Math.max(sA,trainPos-20),dMax=Math.min(sB,trainPos+400);
     for(let s=Math.ceil(dMin/1.2)*1.2;s<dMax;s+=1.2){
       fillPolyTrack([
