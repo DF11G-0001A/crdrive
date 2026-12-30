@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.7.8 · BUILD 1226-1130</title>
+<title>中国铁路模拟驾驶 v0.7.9 · BUILD 1227-1730</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -32,7 +32,8 @@
      v0.7.5：地图交界站股道号去重（不再重复多标）；全导入导出/存档同步最新字段，补另存为副本waters、新建/旧格式线路字段、全量备份导入机车元数据、putLine一致性判定纳入waters/scale/spdLim
      v0.7.6：二等及以上 2台6线 车站旁高楼楼顶 25% 概率红底白字横幅「xx欢迎您」
      v0.7.7：补齐 2台6线 最外侧股道接触网——生效版 drawSideWire 补 offFn 参数，接收 outerSideOffsetForStation
-     v0.7.8：站台背面剔除——drawPlatformBody 各面只在外法线朝向相机时绘制，站台另一侧的墙不再透出台面 -->
+     v0.7.8：站台背面剔除——drawPlatformBody 各面只在外法线朝向相机时绘制，站台另一侧的墙不再透出台面
+     v0.7.9：二等及以上办客站到达广播；发车前关门程序+终点站开门程序与广播；地图「城市」（半径/中心/标语权重编辑、淡蓝辐射圈、蓝底白字框城市名），房屋高楼改由城市区域驱动、50%挂醒目换行横幅（城市名+标语名） -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -285,7 +286,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.7.8 · BUILD 1226-1130</div>
+<div class="sb-sub">RAIL SIM v0.7.9 · BUILD 1227-1730</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -394,6 +395,21 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
   <div class="btn-row" style="margin-top:8px">
     <button class="btn" id="water-edit-btn" title="开启后在地图上右键选直道平原区间的两点生成跨河桥">编辑水系：关</button>
     <button class="btn gray" id="water-clear-btn" title="先点选一个水域标识，再按此按钮删除选中的那一个">清除选中水域</button>
+  </div>
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn" id="city-edit-btn" title="开启后右键地图上的蓝色小圆圈编辑城市，右键空白处新建城市">编辑城市：关</button>
+  </div>
+  <div id="city-editor" style="display:none;margin-top:8px;padding:8px;border:1px solid #334155;border-radius:6px;background:#0e1726">
+    <div class="row" style="margin-bottom:6px"><b id="city-ed-title" style="color:#60a5fa">城市</b>
+      <button class="btn sm gray" id="city-ed-close" style="margin-left:auto">关闭</button></div>
+    <div class="btn-row">
+      <button class="btn sm" id="city-ed-move">移动</button>
+      <button class="btn sm" id="city-ed-name">名称</button>
+      <button class="btn sm" id="city-ed-radius">半径</button>
+      <button class="btn sm" id="city-ed-build">建筑</button>
+      <button class="btn sm gray" id="city-ed-del">删除</button>
+    </div>
+    <div id="city-ed-body" style="margin-top:8px;color:#94a3b8;font-size:12px"></div>
   </div>
   <div class="panel-sub" id="map-edit-state" style="margin-top:6px;color:#94a3b8">—</div>
 </div>
@@ -1588,6 +1604,7 @@ let radioLit=false,radioStation='--',radioMsg='',radioPlaying=false,radioToken=0
    fromSt/toSt 为 currentStations 里的站对象引用。 */
 let tempLimit=null, tempLimitFiredYellow=false, tempLimitFiredVirt=false;
 let checkStopLocked=false;
+let terminalPending=false;   // 终点站开门程序进行中
 let gameState='DRIVING';
 let doorAnimProgress=0,boardingTimer=0;
 let headlightOn=false;      // 车灯，只有晨昏 / 黑夜才允许开
@@ -1832,6 +1849,54 @@ function findNextLimitChange(){
 
 const SCENERY=[];
 
+/* ===== 城市（按地图归属，地图 km 坐标）=====
+   每个城市：{name, x, y, r, map, slogans:[{text,weight}]}
+   x,y,r 单位 km（与地图一致）；标语权重默认 1，按占比分配生成概率。 */
+const CITY_STORE_KEY='jjsim_cities_v1';
+let CITIES=loadCities();
+function loadCities(){
+  try{ const a=JSON.parse(localStorage.getItem(CITY_STORE_KEY)||'null');
+       return Array.isArray(a)?a:[]; }catch(e){ return []; }
+}
+function saveCities(){ try{ localStorage.setItem(CITY_STORE_KEY,JSON.stringify(CITIES)); }catch(e){} }
+function citiesOfMap(mn){ return CITIES.filter(c=>c.map===mn); }
+/* 地图 km ↔ 3D 世界坐标：锚线（首段经由线）的 tr 用 phi=mapRotOf(dir)，
+   mapX=(-wx*cs-wz*sn)/200, mapY=(-wx*sn+wz*cs)/200；R 为对合，逆即同式×200。 */
+function cityAnchorDir(){
+  const ak=(typeof mapAnchorKey==='function')?mapAnchorKey():'';
+  const ln=ak&&LINES[ak];
+  if(ln) return lineMapCfg(ln).dir;
+  return 'E';
+}
+function cityPhi(){ return mapRotOf(cityAnchorDir()); }
+function worldToMapKm(wx,wz){
+  const phi=cityPhi(), cs=Math.cos(phi), sn=Math.sin(phi);
+  return {x:(-wx*cs-wz*sn)/MAP_WORLD_PER_KM, y:(-wx*sn+wz*cs)/MAP_WORLD_PER_KM};
+}
+function mapKmToWorld(mx,my){
+  const phi=cityPhi(), cs=Math.cos(phi), sn=Math.sin(phi);
+  return {x:(-mx*cs-my*sn)*MAP_WORLD_PER_KM, z:(-mx*sn+my*cs)*MAP_WORLD_PER_KM};
+}
+/* 世界点落在哪座城市圆内（半径 r km → r*200 世界单位） */
+function cityAtWorld(wx,wz){
+  const m=worldToMapKm(wx,wz);
+  for(const c of CITIES){
+    if(Math.hypot(m.x-c.x,m.y-c.y) <= (c.r||0)) return c;
+  }
+  return null;
+}
+/* 按权重占比随机挑一条标语文本；无标语返回空 */
+function pickCitySlogan(city){
+  const sl=(city&&Array.isArray(city.slogans))?city.slogans:[];
+  if(!sl.length) return '';
+  let total=0;
+  for(const s of sl) total+=Math.max(0,Number(s.weight)||0);
+  if(total<=0) return sl[0].text||'';
+  let r=Math.random()*total;
+  for(const s of sl){ r-=Math.max(0,Number(s.weight)||0); if(r<=0) return s.text||''; }
+  return sl[sl.length-1].text||'';
+}
+
 function rebuildWaters(){
   /* 复合线路 waters 用的是复合 km；用 STATION_DEFS 的 km→center 线性映射成世界里程。 */
   WATERS=[];
@@ -1854,82 +1919,63 @@ function rebuildWaters(){
     WATERS.push({s0:Math.min(a,b), s1:Math.max(a,b)});
   }
 }
+function mountainFootprintAt(s,offset){
+  /* 山体占地：MOUNTAINS 元素 {s,offset,len,h}，沿轨 s±len/2、横向 |offset| 附近 */
+  const a=Math.abs(offset);
+  for(const m of MOUNTAINS){
+    if(Math.abs(s-m.s) < m.len*0.5 && Math.abs(a-Math.abs(m.offset)) < m.len*0.42) return true;
+  }
+  return false;
+}
+/* 城市范围内布景点是否可用：避开水系、轨道、车站、隧道、山体占地 */
+function citySceneryOk(s,offset){
+  if(Math.abs(offset)<14) return false;            // 不压轨道/道砟
+  if(isWater(s,30)) return false;
+  if(isStationZone(s)) return false;
+  if(inAnyTunnel(s)) return false;
+  if(mountainFootprintAt(s,offset)) return false;
+  return true;
+}
 function buildScenery(){
   rebuildWaters();
+  buildTerrain();          // 先生成山体/隧道，城市布景才能避开山体占地与隧道
   SCENERY.length=0;
-  let s=30;
+  let s=30, ci=0;
   while(s<TRACK_END-30){
     let inSt=false;
     for(const st of STATION_DEFS){if(Math.abs(s-st.center)<220){inSt=true;break;}}
     if(inSt){s+=30;continue;}
-    /* 水面不得有任何树/房/楼：水域内（含少量余量）整段跳过布景生成。 */
     if(isWater(s,30)){s+=15;continue;}
     const side=Math.random()<0.5?-1:1;
-    /* 山区：默认只有树和山；但四等及以上车站（te/1/2/3/4）附近仍要放城镇布景，
-       与山地地形不冲突——山地不排斥房屋，只是野外没有。
-       三/四等 → 普通房屋；一/二等、特等 → 高楼 + 房屋。 */
-    if(terrainAt(s)==='mountain'){
-      const r=Math.random();
-      const townRank=nearTallTownRank(s);         // 附近四等及以上站的最高等级（rank 越小越高），无则 null
-      if(townRank!==null && townRank<=2){
-        // 一等/二等/特等：树 + 房屋 + 高楼
-        if(r<0.45){
-          SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
-          s+=7+Math.random()*13;
-        }else if(r<0.72){
-          SCENERY.push({type:'house',s,side,offset:20+Math.random()*45,
-            w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
-          s+=15+Math.random()*22;
+    /* 所有非车站房屋/高楼一律由【城市区域】驱动，不再依赖车站等级。
+       城市范围内高楼与小房屋交错布置（各占一半），都与道路/水系/车站/山体错开。 */
+    const offCity=18+Math.random()*80;
+    const wT=trackToWorld(side*offCity,s);
+    const city=cityAtWorld(wT.x,wT.z);
+    if(city){
+      const off=offCity;
+      if(citySceneryOk(s,off)){
+        const tall=(ci++%2===0);                   // 高楼 / 小房屋交错
+        if(tall){
+          const obj={type:'cityBuilding',s,side,offset:off,
+            w:8+Math.random()*10,h:18+Math.random()*35,d:8+Math.random()*10};
+          if(Math.random()<0.5) obj.banner=city.name+pickCitySlogan(city);
+          SCENERY.push(obj);
+          s+=22+Math.random()*24;
         }else{
-          pushCityBuilding(s,side,18+Math.random()*80,
-            8+Math.random()*10,18+Math.random()*35,8+Math.random()*10);
-          s+=22+Math.random()*28;
+          const obj={type:'house',s,side,offset:off,
+            w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6};
+          if(Math.random()<0.5) obj.banner=city.name+pickCitySlogan(city);
+          SCENERY.push(obj);
+          s+=15+Math.random()*20;
         }
-      }else if(townRank!==null && townRank<=4){
-        // 三等/四等：树 + 普通房屋（不放高楼）
-        if(r<0.62){
-          SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
-          s+=7+Math.random()*13;
-        }else{
-          SCENERY.push({type:'house',s,side,offset:20+Math.random()*50,
-            w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
-          s+=15+Math.random()*22;
-        }
-      }else{
-        // 五等站 / 野外山地：只有树和山
-        SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
-        s+=7+Math.random()*13;
-      }
-      continue;
-    }
-    // 四等及以上车站附近才可能有灰色高楼房
-    const tall=nearTallTownStation(s);
-    const r=Math.random();
-    if(tall){
-      if(r<0.62){                                  // 树最多
-        SCENERY.push({type:'tree',s,side,offset:10+Math.random()*40,size:6+Math.random()*9});
-        s+=8+Math.random()*14;
-      }else if(r<0.84){                            // 小房子
-        SCENERY.push({type:'house',s,side,offset:20+Math.random()*45,
-          w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
-        s+=15+Math.random()*22;
-      }else{                                       // 灰色高楼房
-        pushCityBuilding(s,side,18+Math.random()*80,
-          8+Math.random()*10,18+Math.random()*35,8+Math.random()*10);
-        s+=22+Math.random()*28;
-      }
-    }else{
-      if(r<0.80){                                   // 树最多
-        SCENERY.push({type:'tree',s,side,offset:8+Math.random()*42,size:6+Math.random()*9});
-        s+=8+Math.random()*15;
-      }else{                                        // 小房子（野外无高楼）
-        SCENERY.push({type:'house',s,side,offset:22+Math.random()*50,
-          w:6+Math.random()*7,h:4+Math.random()*3,d:8+Math.random()*6});
-        s+=16+Math.random()*26;
+        continue;
       }
     }
+    /* 其余地方只种树，不生成房屋/高楼 */
+    SCENERY.push({type:'tree',s,side,offset:8+Math.random()*46,size:6+Math.random()*10});
+    s+=8+Math.random()*14;
   }
-  buildTerrain();
 }
 
 // 车站等级序号：特等 0 < 一等 1 < 二等 2 < 三等 3 < 四等 4 < 五等 5
@@ -1937,37 +1983,6 @@ function stationRank(cls){
   if(cls==='te')return 0;
   const n=parseInt(cls,10);
   return isNaN(n)?5:n;
-}
-/* 返回 s 附近（700 世界单位）四等及以上车站里的最高等级 rank（越小越高），没有则 null。
-   山地陆地布景和平原高楼判定共用同一规则，保证"山地不排斥城镇"。 */
-function nearTallTownRank(s){
-  let best=null;
-  for(const st of STATION_DEFS){
-    const rk=stationRank(clsOf(st));
-    if(rk<=4 && Math.abs(s-st.center)<700 && (best===null||rk<best)) best=rk;
-  }
-  return best;
-}
-// 灰色高楼房只在四等及以上（te/1/2/3/4）车站附近出现，五等站与野外没有
-function nearTallTownStation(s){ return nearTallTownRank(s)!==null; }
-/* 楼顶欢迎横幅：找 s 附近（700 世界单位）等级二等及以上（te/1/2）且为 2台6线 的最近车站。
-   只有这类车站旁边的高楼才挂「xx欢迎您」红底白字横幅。 */
-function nearBannerStation(s){
-  let best=null,bd=1e9;
-  for(const st of STATION_DEFS){
-    if(stationRank(clsOf(st))>2) continue;      // 二等及以上
-    if(!isSixTrackSt(st)) continue;             // 必须 2台6线
-    const d=Math.abs(s-st.center);
-    if(d<700 && d<bd){ bd=d; best=st; }
-  }
-  return best;
-}
-/* 生成一栋灰色高楼；若它旁边是二等及以上 2台6线 车站，25% 概率在楼顶挂「xx欢迎您」横幅。
-   横幅文字在生成时固定下来（存 banner），避免每帧随机闪烁、读档一致。 */
-function pushCityBuilding(s,side,offset,w,h,d){
-  const bst=nearBannerStation(s);
-  const banner=(bst && Math.random()<0.25) ? bst.name : null;
-  SCENERY.push({type:'cityBuilding',s,side,offset,w,h,d,banner});
 }
 
 // ============ 地形系统：区间着色 / 山地 / 隧道 ============
@@ -2817,6 +2832,7 @@ function drawSceneryHouse(obj){
   const oC=obj.side*obj.offset;
   const oL=oC-obj.w/2,oR=oC+obj.w/2;
   drawAABB(obj.s,obj.d,oL,oR,0,obj.h,'#d4c2a4','#9a8a70','#b8a888',null);
+  if(obj.banner) drawRoofBanner(obj,oC);
 }
 
 function drawCityBuilding(obj){
@@ -2825,28 +2841,41 @@ function drawCityBuilding(obj){
   drawAABB(obj.s,obj.d,oL,oR,0,obj.h,'#8a929c','#5a6168','#70787f','#3a6a9c');
   if(obj.banner) drawRoofBanner(obj,oC);
 }
-/* 楼顶红底白字横幅「xx欢迎您」：屏幕对齐（billboard，文字始终正对司机、水平可读），
-   尺寸按 FOCAL/z 近大远小，随楼体一同按距离落笔，不破坏既有遮挡层次。 */
+/* 楼顶红底白字横幅「城市名+标语名」：屏幕对齐（billboard，文字始终正对司机、水平可读），
+   字号至少为旧版两倍，写不下自动换行；按 FOCAL/z 近大远小，随楼体一同按距离落笔。 */
 function drawRoofBanner(obj,oC){
-  const txt=String(obj.banner)+'欢迎您';
-  const bhWorld=2.2, bwWorld=Math.max(obj.w,obj.d)*0.95;
-  const top=projectTrack(oC,obj.h+bhWorld,obj.s);
-  const bot=projectTrack(oC,obj.h,obj.s);
-  if(!top||!bot)return;
-  const cx=(top.x+bot.x)/2, cy=(top.y+bot.y)/2;
-  const hPx=Math.abs(bot.y-top.y), wPx=bwWorld*FOCAL/top.z;
-  if(wPx<12||hPx<6)return;                 // 太远看不清就不画
+  const txt=String(obj.banner||'');
+  if(!txt) return;
+  const bwWorld=Math.max(obj.w,obj.d)*2.2;
+  const pC=projectTrack(oC,obj.h+1,obj.s);
+  if(!pC) return;
+  const wPx=bwWorld*FOCAL/pC.z;
+  if(wPx<18) return;                        // 太远看不清就不画
+  /* 字号至少为旧版两倍，且限制每行至少容纳约 3.5 字，避免折成竖排单字 */
+  let fs=Math.max(12, Math.min(wPx/3.5, 30));
+  /* 按宽度把文字折成多行（中文逐字断行），写不下就换行 */
+  const lines=[]; let cur='';
+  ctx.font='bold '+fs+'px sans-serif';
+  for(const ch of txt){
+    if(cur && ctx.measureText(cur+ch).width > wPx-8){ lines.push(cur); cur=ch; }
+    else cur+=ch;
+  }
+  if(cur) lines.push(cur);
+  /* 行高按字号，限制最多 6 行以免过度拉高 */
+  const lh=fs*1.16;
+  const hPx=Math.max(fs*1.6, lines.length*lh+8);
+  const base=projectTrack(oC,obj.h,obj.s);
+  if(!base) return;
+  const cx=base.x, cy=base.y-hPx/2-2;
   const x=cx-wPx/2, y=cy-hPx/2;
   ctx.fillStyle='#c62828'; ctx.fillRect(x,y,wPx,hPx);
-  ctx.strokeStyle='#fff'; ctx.lineWidth=Math.max(0.6,Math.min(1.4,hPx*0.06));
+  ctx.strokeStyle='#fff'; ctx.lineWidth=Math.max(1,Math.min(2,hPx*0.04));
   ctx.strokeRect(x,y,wPx,hPx);
-  const fs=Math.min(hPx*0.62,wPx/(txt.length*1.02));
-  if(fs>=5){
-    ctx.fillStyle='#fff'; ctx.font='bold '+fs+'px sans-serif';
-    ctx.textAlign='center'; ctx.textBaseline='middle';
-    ctx.fillText(txt,cx,cy);
-    ctx.textAlign='left'; ctx.textBaseline='alphabetic';
-  }
+  ctx.fillStyle='#fff'; ctx.font='bold '+fs+'px sans-serif';
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  const y0=cy-(lines.length-1)*lh/2;
+  for(let i=0;i<lines.length;i++) ctx.fillText(lines[i],cx,y0+i*lh);
+  ctx.textAlign='left'; ctx.textBaseline='alphabetic';
 }
 
 function drawAABB(sC,depth,oL,oR,yB,yT,cf,cb,cs,winColor){
@@ -4506,11 +4535,13 @@ function checkStop(){
     sidingEntryMin=gameTimeMin;
     st.selected=false;
 
-    // 终点站判定：本务之后没有更多停靠站
+    // 终点站判定：本务之后没有更多停靠站 → 走开门程序 + 广播后结算
     if(!nextStopStation()){
-      showMsg(`到达终点站 ${st.name}，${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分`+miss,5);
+      showMsg(`到达终点站 ${st.name}，${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分，开门中...`+miss,5);
       checkStopLocked=true;
-      endGame(false, '到达终点站 '+st.name);
+      terminalPending=true;
+      doorAnimProgress=0;
+      gameState='OPENING';
       return;
     }
 
@@ -4522,6 +4553,7 @@ function checkStop(){
     }else{
       showMsg(`${grade} 误差 ${(err*5).toFixed(2)}m，+${pts} 分，请开门`+miss,5);
       gameState='STOPPED';
+      stationArrivalBroadcast(st);   // 停稳即播报到达广播（二等及以上办客站）
     }
     checkStopLocked=true;
     setTimeout(()=>{checkStopLocked=false;},400);
@@ -4585,6 +4617,12 @@ function updateDoors(dt){
     doorAnimProgress+=dt/0.9;
     if(doorAnimProgress>=1){
       doorAnimProgress=1;
+      if(terminalPending){
+        terminalPending=false;
+        stationArrivalBroadcast(lastStoppedStation);
+        endGame(false, '到达终点站 '+(lastStoppedStation?lastStoppedStation.name:''));
+        return;
+      }
       gameState='BOARDING';
       boardingTimer=0;
       // 至少乘降 1 分钟；站停时间长 / 到达早，就一直乘降到开车前 2 分钟；
@@ -4789,6 +4827,23 @@ function radioSpeak(text,token){
     u.onend=finish; u.onerror=finish;
     synth.speak(u);
   }catch(e){ setTimeout(finish,3000); }
+}
+
+/* ===== 车站到达广播（二等及以上办客站停稳后）=====
+   词：各位旅客，由xx开往xx方向的xx次列车已经到达xx，您旅途辛苦了。
+   站名一律不带「站」字；起讫优先取车次始发/终到，未填退回任务实际起讫站。 */
+function stripStationSuffix(n){ return String(n||'').trim().replace(/站$/,''); }
+function stationArrivalBroadcast(st){
+  if(!st || !st.stop || st.techStop) return;               // 只办客站
+  if(stationRank(clsOf(st))>2) return;                     // 只在二等及以上（te/1/2）播报
+  const task=TASKS[currentTaskKey];
+  const stops=currentStations.filter(x=>x.stop);
+  const startName=stripStationSuffix((task&&task.trainOrigin)||(stops.length?stops[0].name:''));
+  const endName=stripStationSuffix((task&&task.trainTerminus)||(stops.length?stops[stops.length-1].name:''));
+  const here=stripStationSuffix(st.name);
+  const text=`各位旅客，由${startName}开往${endName}方向的${trainNo}次列车已经到达${here}，您旅途辛苦了。`;
+  radioShow(radioName(st), text, true);
+  radioSpeak(text, ++radioToken);
 }
 
 
@@ -5861,7 +5916,7 @@ function restoreSnapshot(sv){
   startSignalGreenDelay=(sv.startSignalGreenDelay==null?-1:sv.startSignalGreenDelay);
   lastStoppedStation=sv.lastStation?(currentStations.find(x=>x.name===sv.lastStation)||null):null;
   sidingEntryMin=null;   // 读档不沿用旧的运行态进侧线时刻，站牌开点按图定显示
-  checkStopLocked=false; gameOver=false; message=''; messageTimer=0;
+  checkStopLocked=false; terminalPending=false; gameOver=false; message=''; messageTimer=0;
   radioHolding=false;radioToken++;radioPlaying=false;radioIdle();
   /* 临时限速状态还原：站对象用名字在当前 currentStations 里找回 */
   tempLimitFiredYellow=!!sv.tempLimitFiredYellow; tempLimitFiredVirt=!!sv.tempLimitFiredVirt;
@@ -5988,7 +6043,8 @@ function startGame(){
   message='';messageTimer=0;
   radioHolding=false;radioToken++;radioPlaying=false;radioIdle();
   tempLimit=null; tempLimitFiredYellow=false; tempLimitFiredVirt=false;
-  doorAnimProgress=0;boardingTimer=0;boardingEndMin=0;
+  doorAnimProgress=1;boardingTimer=0;boardingEndMin=0;   // 发车前先开门、走关门程序
+  terminalPending=false;
   headlightOn=false;
   pantographUp=false;          // 出生在始发站侧线，受电弓默认降下，需按 P 升弓
   sideFollow=1;sideProgress=1;sideTarget=1;
@@ -6000,16 +6056,8 @@ function startGame(){
   initAudio();
   sigAnnounced.clear();
   buildTimetablePanel();
-  const depMin=schedAbsMin(candidate.dep, gameTimeMin);   // 跨零点安全
-  if(gameTimeMin>=depMin){
-    gameState='READY';
-    const cmd=`客车${trainNo} ${radioName(candidate)} ${getTrackNo(candidate,direction)}道出站信号好了`+
-      (dispatchSuffix(candidate)||'，可以开车');
-    radioBroadcast(candidate,cmd);
-  }else{
-    gameState='WAITING';
-    showMsg(`出生在${candidate.name}侧线，等待发车时间 ${minToStr(depMin)}`,12);
-  }
+  showMsg(`客车${trainNo}司机，关门准备发车`,3);
+  gameState='CLOSING';   // 发车前关门程序：关门动画完成后由 updateDoors 给出发车信号
   updateCamera(0);
   hideResultUI();
   showScreen(null);
@@ -6926,7 +6974,7 @@ function exportTask(key){
   return null;
 }
 function exportBundle(){
-  const text = packText('bundle', { lines:clone(LINES), tasks:clone(TASKS) });
+  const text = packText('bundle', { lines:clone(LINES), tasks:clone(TASKS), cities:clone(CITIES) });
   const d=new Date(), p=n=>String(n).padStart(2,'0');
   const fn = '备份-'+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+'.txt';
   if(downloadText(fn,text)){
@@ -6950,7 +6998,7 @@ function exportMapPack(){
         waters:clone(ln.waters||[]),
         map:{enabled:!!c.enabled, name:n, dir:c.dir} });
     }
-    return { name:n, lines:lines };
+    return { name:n, lines:lines, cities:clone(citiesOfMap(n)) };
   });
   const text=packText('map',{maps:maps});
   const d=new Date(), p=n=>String(n).padStart(2,'0');
@@ -7200,6 +7248,7 @@ function importBundlePack(pack){
     };
     nt++;
   }
+  if(Array.isArray(pack.cities)){ CITIES=clone(pack.cities); saveCities(); }
   saveLines(); saveTasks();
   refreshHome();
   alert('备份导入完成\n\n新增线路 '+nl+' 条 · 写入车次 '+nt+' 个'+
@@ -7223,6 +7272,15 @@ function importMapPack(pack){
         LINES[k].map={enabled:false, name:MAP_DEFAULT_NAME, dir:c.dir};
       }
     }
+    /* 同名地图的城市覆盖；新地图直接写入 */
+    CITIES=CITIES.filter(c=>c.map!==name);
+    if(Array.isArray(m.cities)){
+      for(const c of m.cities){
+        if(!c||!String(c.name||'').trim()) continue;
+        CITIES.push({ name:String(c.name).trim(), x:+c.x||0, y:+c.y||0, r:+c.r||5,
+                      map:name, slogans:Array.isArray(c.slogans)?clone(c.slogans):[] });
+      }
+    }
     for(const item of (Array.isArray(m.lines)?m.lines:[])){
       const lname=String(item.name||'').trim();
       if(!lname || !Array.isArray(item.stations) || item.stations.length<2) continue;
@@ -7240,7 +7298,7 @@ function importMapPack(pack){
       renumberNodes(LINES[key]);
     }
   }
-  saveMapNames(names); MAP_NAMES=names; saveLines(); saveTasks();
+  saveMapNames(names); MAP_NAMES=names; saveCities(); saveLines(); saveTasks();
   MAP_HOME_FITTED=false; MAP_LAYOUT_CACHE=null; MAP_LAYOUT=null;
   if(names.indexOf(MAP_SEL)<0) MAP_SEL=names[0];
   normalizeSelection(); refreshHome();
@@ -8229,9 +8287,41 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
     }
   }
 
+  drawMapCities(g,w,h,v,edit);
   if(edit) drawMapWaterMarks(g,w,h,layout,v);
   if(withHud) drawMapHud(g,w,h,layout,v);
   else drawMapScaleBar(g,w,h,v);
+}
+/* 城市：蓝色圆圈范围 + 中心蓝色小圆圈白边蓝底白字框显示城市名。
+   编辑页与驾驶页地图都显示；编辑半径/新建时画淡蓝色辐射圈。 */
+function drawMapCities(g,w,h,v,edit){
+  if(typeof CITIES==='undefined'||!CITIES.length) return;
+  const P=(x,y)=>mapW2S(x,y,w,h,v);
+  const mn=(edit&&MAP_SEL)?MAP_SEL:layout.name;
+  for(const c of CITIES){
+    if(c.map!==mn) continue;
+    const p=P(c.x,c.y), rad=Math.max(6,(c.r||0)*v.zoom);
+    const sel=!!(MAP_SEL_CITY&&MAP_SEL_CITY.name===c.name&&MAP_SEL_CITY.map===c.map);
+    const showRad=(CITY_EDIT_ON&&(sel||CITY_RADIUS_EDIT))||CITY_MOVE_MODE;
+    if(showRad){
+      g.fillStyle='rgba(56,189,248,0.16)'; g.beginPath(); g.arc(p.x,p.y,rad,0,Math.PI*2); g.fill();
+      g.strokeStyle='rgba(56,189,248,0.75)'; g.lineWidth=1.5; g.setLineDash([6,4]);
+      g.beginPath(); g.arc(p.x,p.y,rad,0,Math.PI*2); g.stroke(); g.setLineDash([]);
+    }
+    /* 城市名称：蓝色小圆圈的白边蓝底白字框 */
+    const label=String(c.name||'');
+    g.font='bold 11px sans-serif'; g.textAlign='center'; g.textBaseline='middle';
+    const tw=g.measureText(label).width, bw=Math.max(22,tw+10), bh=17;
+    g.fillStyle=sel?'#1d4ed8':'#0284c7';
+    g.strokeStyle='#ffffff'; g.lineWidth=1.6;
+    g.beginPath(); g.arc(p.x,p.y,6,0,Math.PI*2); g.fill(); g.stroke();
+    const bx=p.x-bw/2, by=p.y-bh-6;
+    g.fillStyle=sel?'#1d4ed8':'#0284c7';
+    g.beginPath(); g.roundRect?g.roundRect(bx,by,bw,bh,3):g.rect(bx,by,bw,bh);
+    g.fill(); g.stroke();
+    g.fillStyle='#ffffff'; g.fillText(label,p.x,by+bh/2+0.5);
+    g.textAlign='left'; g.textBaseline='alphabetic';
+  }
 }
 function drawMapHud(g,w,h,layout,v){
   g.textBaseline='top';
@@ -10634,6 +10724,11 @@ function terrainAtKm(ln,km){
   const cv2=document.getElementById('map-cv');
   if(btn) btn.onclick=()=>{
     WATER_EDIT_ON=!WATER_EDIT_ON; WATER_PICK=0;
+    if(WATER_EDIT_ON && CITY_EDIT_ON){   // 与编辑城市互斥
+      CITY_EDIT_ON=false; citySelect(null);
+      const cb=document.getElementById('city-edit-btn');
+      if(cb){ cb.textContent='编辑城市：关'; cb.className='btn'; }
+    }
     btn.textContent='编辑水系：'+(WATER_EDIT_ON?'开':'关');
     btn.className=WATER_EDIT_ON?'btn green':'btn';
     mapToast(WATER_EDIT_ON?'已开启：在地图上右键选直道平原区间的两点（避开车站）':'已关闭编辑水系');
@@ -10819,6 +10914,164 @@ function mapHitWater(cv2,e,v){
       }else{ WATER_START=null; WATER_HOVER=null; }
     },0);
   },true);
+})();
+
+/* ================= 编辑城市 =================
+   点「编辑城市」→ 右键蓝色小圆圈编辑（移动/名称/半径/建筑），右键空白处新建城市。 */
+let CITY_EDIT_ON=false, MAP_SEL_CITY=null, CITY_MOVE_MODE=false, CITY_RADIUS_EDIT=false;
+function cityEditorEl(id){ return document.getElementById(id); }
+function cityEditPanel(show){
+  const el=cityEditorEl('city-editor'); if(el) el.style.display=show?'block':'none';
+}
+function cityEditTitle(){
+  const t=cityEditorEl('city-ed-title');
+  if(t) t.textContent=MAP_SEL_CITY?('城市：'+MAP_SEL_CITY.name):'未选城市';
+}
+function cityEditBody(html){
+  const b=cityEditorEl('city-ed-body'); if(b) b.innerHTML=html;
+}
+function cityFind(name,map){
+  return CITIES.find(c=>c.name===name&&c.map===map)||null;
+}
+function cityHit(cv2,e,v){
+  const p=mapCanvasPt(cv2,e); let best=null,bd=16;
+  for(const c of CITIES){
+    if(c.map!==MAP_SEL) continue;
+    const q=mapW2S(c.x,c.y,cv2.width,cv2.height,v);
+    const d=Math.hypot(q.x-p.x,q.y-p.y);
+    if(d<bd){bd=d;best=c;}
+  }
+  return best;
+}
+function citySelect(c){
+  MAP_SEL_CITY=c?{name:c.name,map:c.map}:null;
+  CITY_MOVE_MODE=false; CITY_RADIUS_EDIT=false;
+  cityEditPanel(!!c); cityEditTitle(); cityEditBody('选择上方操作：移动 / 名称 / 半径 / 建筑');
+  renderMapCanvas();
+}
+function cityNewAt(wx,wy){
+  let n=1, nm='新城市';
+  while(CITIES.some(c=>c.name===nm&&c.map===MAP_SEL)){ nm='新城市'+(++n); }
+  const c={ name:nm, x:wx, y:wy, r:8, map:MAP_SEL,
+            slogans:[{text:'欢迎您',weight:1}] };
+  CITIES.push(c); saveCities();
+  citySelect(c);
+  mapToast('已新建城市「'+nm+'」，右键可继续编辑');
+}
+function citySloganEditor(){
+  const c=MAP_SEL_CITY&&cityFind(MAP_SEL_CITY.name,MAP_SEL_CITY.map);
+  if(!c){ cityEditBody('请先选中城市'); return; }
+  const render=()=>{
+    let h='<div style="color:#93c5fd;margin-bottom:6px">城市范围内高楼与小房屋各有 50% 概率挂横幅；横幅写「城市名+标语名」，按权重占比分配出现概率（默认 1）。</div>';
+    c.slogans.forEach((s,i)=>{
+      h+='<div class="row" style="margin:4px 0">'+
+         '<input type="text" class="cs-txt" data-i="'+i+'" value="'+esc(s.text)+'" placeholder="标语名称" style="flex:1">'+
+         '<span style="color:#94a3b8">权重</span>'+
+         '<input type="number" class="cs-w" data-i="'+i+'" value="'+(s.weight||1)+'" min="0" step="1" style="width:64px">'+
+         '<button class="btn sm gray cs-del" data-i="'+i+'">删</button></div>';
+    });
+    h+='<button class="btn sm" id="cs-add">+ 添加标语</button>';
+    cityEditBody(h);
+    const bd=cityEditorEl('city-ed-body');
+    bd.querySelectorAll('.cs-txt').forEach(el=>el.onchange=()=>{
+      c.slogans[+el.dataset.i].text=el.value.trim(); saveCities();
+    });
+    bd.querySelectorAll('.cs-w').forEach(el=>el.onchange=()=>{
+      c.slogans[+el.dataset.i].weight=Math.max(0,Number(el.value)||0); saveCities();
+    });
+    bd.querySelectorAll('.cs-del').forEach(el=>el.onclick=()=>{
+      c.slogans.splice(+el.dataset.i,1); saveCities(); render();
+    });
+    const add=cityEditorEl('cs-add');
+    if(add) add.onclick=()=>{ c.slogans.push({text:'标语',weight:1}); saveCities(); render(); };
+  };
+  render();
+}
+(function initCityEdit(){
+  const btn=cityEditorEl('city-edit-btn'), cv2=cityEditorEl('map-cv');
+  if(btn) btn.onclick=()=>{
+    CITY_EDIT_ON=!CITY_EDIT_ON;
+    if(CITY_EDIT_ON && WATER_EDIT_ON){   // 与编辑水系互斥
+      WATER_EDIT_ON=false; WATER_PICK=0;
+      const wb=cityEditorEl('water-edit-btn');
+      if(wb){ wb.textContent='编辑水系：关'; wb.className='btn'; }
+    }
+    btn.textContent='编辑城市：'+(CITY_EDIT_ON?'开':'关');
+    btn.className=CITY_EDIT_ON?'btn green':'btn';
+    if(!CITY_EDIT_ON){ citySelect(null); CITY_RADIUS_EDIT=false; }
+    else mapToast('已开启：右键蓝色小圆圈编辑城市，右键空白处新建城市');
+    renderMapCanvas();
+  };
+  const close=cityEditorEl('city-ed-close');
+  if(close) close.onclick=()=>citySelect(null);
+  const mv=cityEditorEl('city-ed-move');
+  if(mv) mv.onclick=()=>{
+    const c=MAP_SEL_CITY&&cityFind(MAP_SEL_CITY.name,MAP_SEL_CITY.map); if(!c)return;
+    CITY_MOVE_MODE=!CITY_MOVE_MODE; CITY_RADIUS_EDIT=false;
+    cityEditBody(CITY_MOVE_MODE?'移动模式：在地图上按住左键拖动或点击，设置城市中心位置':'已退出移动模式');
+    renderMapCanvas();
+  };
+  const nm=cityEditorEl('city-ed-name');
+  if(nm) nm.onclick=()=>{
+    const c=MAP_SEL_CITY&&cityFind(MAP_SEL_CITY.name,MAP_SEL_CITY.map); if(!c)return;
+    CITY_MOVE_MODE=false; CITY_RADIUS_EDIT=false;
+    cityEditBody('<div>城市名称：<input type="text" id="city-name-in" value="'+esc(c.name)+'" style="flex:1"></div>'+
+                 '<button class="btn sm" id="city-name-ok" style="margin-top:6px">确定</button>');
+    const inp=cityEditorEl('city-name-in');
+    const ok=cityEditorEl('city-name-ok');
+    if(ok) ok.onclick=()=>{
+      const v=(inp.value||'').trim(); if(!v)return;
+      c.name=v; MAP_SEL_CITY={name:v,map:c.map}; saveCities();
+      cityEditTitle(); cityEditBody('名称已改为「'+v+'」'); renderMapCanvas();
+    };
+  };
+  const rd=cityEditorEl('city-ed-radius');
+  if(rd) rd.onclick=()=>{
+    const c=MAP_SEL_CITY&&cityFind(MAP_SEL_CITY.name,MAP_SEL_CITY.map); if(!c)return;
+    CITY_MOVE_MODE=false; CITY_RADIUS_EDIT=true;
+    cityEditBody('<div>半径（km）：<input type="number" id="city-r-in" value="'+(c.r||0)+'" min="1" step="1" style="flex:1"></div>'+
+                 '<div style="margin-top:6px;color:#38bdf8">淡蓝色辐射圈 = 城市范围</div>'+
+                 '<button class="btn sm" id="city-r-ok" style="margin-top:6px">确定</button>');
+    const inp=cityEditorEl('city-r-in');
+    const ok=cityEditorEl('city-r-ok');
+    if(inp) inp.oninput=()=>{ c.r=Math.max(1,Number(inp.value)||1); saveCities(); renderMapCanvas(); };
+    if(ok) ok.onclick=()=>{ c.r=Math.max(1,Number(inp.value)||1); saveCities(); CITY_RADIUS_EDIT=false; renderMapCanvas(); };
+    renderMapCanvas();
+  };
+  const bd=cityEditorEl('city-ed-build');
+  if(bd) bd.onclick=()=>{ CITY_MOVE_MODE=false; CITY_RADIUS_EDIT=false; citySloganEditor(); renderMapCanvas(); };
+  const del=cityEditorEl('city-ed-del');
+  if(del) del.onclick=()=>{
+    if(!MAP_SEL_CITY)return;
+    CITIES=CITIES.filter(c=>!(c.name===MAP_SEL_CITY.name&&c.map===MAP_SEL_CITY.map));
+    saveCities(); citySelect(null); mapToast('已删除城市');
+  };
+  if(!cv2) return;
+  /* 右键：命中蓝色小圆圈 → 选中并打开编辑；空白处 → 新建城市 */
+  cv2.addEventListener('contextmenu',e=>{
+    if(!CITY_EDIT_ON) return;
+    const v=MAP_VIEW_HOME, hit=cityHit(cv2,e,v);
+    e.preventDefault(); e.stopPropagation();
+    if(hit){ citySelect(hit); mapToast('右键城市「'+hit.name+'」：选择移动/名称/半径/建筑'); }
+    else{
+      const p=mapCanvasPt(cv2,e);
+      cityNewAt(v.cx+(p.x-cv2.width/2)/v.zoom, v.cy+(p.y-cv2.height/2)/v.zoom);
+    }
+  },true);
+  /* 移动模式：左键拖动城市中心 */
+  let dragging=false;
+  cv2.addEventListener('mousedown',e=>{
+    if(!CITY_EDIT_ON||!CITY_MOVE_MODE||e.button!==0||!MAP_SEL_CITY) return;
+    dragging=true; e.preventDefault(); e.stopPropagation();
+  },true);
+  window.addEventListener('mousemove',e=>{
+    if(!dragging||!CITY_MOVE_MODE||!MAP_SEL_CITY) return;
+    const c=cityFind(MAP_SEL_CITY.name,MAP_SEL_CITY.map); if(!c)return;
+    const p=mapCanvasPt(cv2,e), v=MAP_VIEW_HOME;
+    c.x=v.cx+(p.x-cv2.width/2)/v.zoom; c.y=v.cy+(p.y-cv2.height/2)/v.zoom;
+    saveCities(); renderMapCanvas();
+  });
+  window.addEventListener('mouseup',()=>{dragging=false;});
 })();
 
 })();
