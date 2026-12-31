@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.7.9 · BUILD 1227-1730</title>
+<title>中国铁路模拟驾驶 v0.8.0 · BUILD 1230-1845</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -33,7 +33,8 @@
      v0.7.6：二等及以上 2台6线 车站旁高楼楼顶 25% 概率红底白字横幅「xx欢迎您」
      v0.7.7：补齐 2台6线 最外侧股道接触网——生效版 drawSideWire 补 offFn 参数，接收 outerSideOffsetForStation
      v0.7.8：站台背面剔除——drawPlatformBody 各面只在外法线朝向相机时绘制，站台另一侧的墙不再透出台面
-     v0.7.9：二等及以上办客站到达广播；发车前关门程序+终点站开门程序与广播；地图「城市」（半径/中心/标语权重编辑、淡蓝辐射圈、蓝底白字框城市名），房屋高楼改由城市区域驱动、50%挂醒目换行横幅（城市名+标语名） -->
+     v0.7.9：二等及以上办客站到达广播；发车前关门程序+终点站开门程序与广播；地图「城市」（半径/中心/标语权重编辑、淡蓝辐射圈、蓝底白字框城市名），房屋高楼改由城市区域驱动、50%挂醒目换行横幅（城市名+标语名）
+     v0.8.0：地图城市按比例尺过滤（参考线≥100km 只留半径≥10 的城市，≥200km 全隐藏）；修复驾驶地图 drawMapCities 未传 layout 形参；核验城市已随备份全部与导出地图/导入往返 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -286,7 +287,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.7.9 · BUILD 1227-1730</div>
+<div class="sb-sub">RAIL SIM v0.8.0 · BUILD 1230-1845</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -8287,19 +8288,23 @@ function drawMapSceneBody(g,w,h,layout,v,player,withHud,edit){
     }
   }
 
-  drawMapCities(g,w,h,v,edit);
+  drawMapCities(g,w,h,v,edit,layout);
   if(edit) drawMapWaterMarks(g,w,h,layout,v);
   if(withHud) drawMapHud(g,w,h,layout,v);
   else drawMapScaleBar(g,w,h,v);
 }
 /* 城市：蓝色圆圈范围 + 中心蓝色小圆圈白边蓝底白字框显示城市名。
    编辑页与驾驶页地图都显示；编辑半径/新建时画淡蓝色辐射圈。 */
-function drawMapCities(g,w,h,v,edit){
+function drawMapCities(g,w,h,v,edit,layout){
   if(typeof CITIES==='undefined'||!CITIES.length) return;
+  const ref=mapRefKm(v);
+  if(ref>=200) return;                       // 比例尺到 200km 时城市全部隐藏
+  const minR=(ref>=100)?10:0;                // 比例尺到 100km 起只保留半径 >=10 的城市
   const P=(x,y)=>mapW2S(x,y,w,h,v);
-  const mn=(edit&&MAP_SEL)?MAP_SEL:layout.name;
+  const mn=(edit&&MAP_SEL)?MAP_SEL:(layout?layout.name:MAP_SEL);
   for(const c of CITIES){
     if(c.map!==mn) continue;
+    if((c.r||0)<minR) continue;
     const p=P(c.x,c.y), rad=Math.max(6,(c.r||0)*v.zoom);
     const sel=!!(MAP_SEL_CITY&&MAP_SEL_CITY.name===c.name&&MAP_SEL_CITY.map===c.map);
     const showRad=(CITY_EDIT_ON&&(sel||CITY_RADIUS_EDIT))||CITY_MOVE_MODE;
