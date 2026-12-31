@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.8.0 · BUILD 1230-1845</title>
+<title>中国铁路模拟驾驶 v0.8.1 · BUILD 1231-1755</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -34,7 +34,8 @@
      v0.7.7：补齐 2台6线 最外侧股道接触网——生效版 drawSideWire 补 offFn 参数，接收 outerSideOffsetForStation
      v0.7.8：站台背面剔除——drawPlatformBody 各面只在外法线朝向相机时绘制，站台另一侧的墙不再透出台面
      v0.7.9：二等及以上办客站到达广播；发车前关门程序+终点站开门程序与广播；地图「城市」（半径/中心/标语权重编辑、淡蓝辐射圈、蓝底白字框城市名），房屋高楼改由城市区域驱动、50%挂醒目换行横幅（城市名+标语名）
-     v0.8.0：地图城市按比例尺过滤（参考线≥100km 只留半径≥10 的城市，≥200km 全隐藏）；修复驾驶地图 drawMapCities 未传 layout 形参；核验城市已随备份全部与导出地图/导入往返 -->
+     v0.8.0：地图城市按比例尺过滤（参考线≥100km 只留半径≥10 的城市，≥200km 全隐藏）；修复驾驶地图 drawMapCities 未传 layout 形参；核验城市已随备份全部与导出地图/导入往返
+     v0.8.1：修标语字号过大（上限 30→17px、每行约 6 字）；修标语在城市间乱串（cityAtWorld 只搜当前锚线地图且多圆重叠取最近圆心） -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -287,7 +288,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.8.0 · BUILD 1230-1845</div>
+<div class="sb-sub">RAIL SIM v0.8.1 · BUILD 1231-1755</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -1878,13 +1879,25 @@ function mapKmToWorld(mx,my){
   const phi=cityPhi(), cs=Math.cos(phi), sn=Math.sin(phi);
   return {x:(-mx*cs-my*sn)*MAP_WORLD_PER_KM, z:(-mx*sn+my*cs)*MAP_WORLD_PER_KM};
 }
-/* 世界点落在哪座城市圆内（半径 r km → r*200 世界单位） */
+/* 当前驾驶/3D 场景所属地图（锚线所在地图，兜底 MAP_SEL） */
+function cityActiveMap(){
+  const ak=(typeof mapAnchorKey==='function')?mapAnchorKey():'';
+  const ln=ak&&LINES[ak];
+  return (ln&&lineMapCfg(ln).name)||MAP_SEL;
+}
+/* 世界点落在哪座城市圆内（半径 r km → r*200 世界单位）。
+   只搜当前地图的城市，且多圆重叠时取【圆心最近】的那座——
+   保证一座城市范围内只会显示该城市自己的标语，不串到邻城。 */
 function cityAtWorld(wx,wz){
   const m=worldToMapKm(wx,wz);
+  const mn=cityActiveMap();
+  let best=null,bd=1e9;
   for(const c of CITIES){
-    if(Math.hypot(m.x-c.x,m.y-c.y) <= (c.r||0)) return c;
+    if(c.map!==mn) continue;
+    const d=Math.hypot(m.x-c.x,m.y-c.y);
+    if(d<=(c.r||0) && d<bd){ bd=d; best=c; }
   }
-  return null;
+  return best;
 }
 /* 按权重占比随机挑一条标语文本；无标语返回空 */
 function pickCitySlogan(city){
@@ -2847,13 +2860,13 @@ function drawCityBuilding(obj){
 function drawRoofBanner(obj,oC){
   const txt=String(obj.banner||'');
   if(!txt) return;
-  const bwWorld=Math.max(obj.w,obj.d)*2.2;
+  const bwWorld=Math.max(obj.w,obj.d)*1.7;
   const pC=projectTrack(oC,obj.h+1,obj.s);
   if(!pC) return;
   const wPx=bwWorld*FOCAL/pC.z;
-  if(wPx<18) return;                        // 太远看不清就不画
-  /* 字号至少为旧版两倍，且限制每行至少容纳约 3.5 字，避免折成竖排单字 */
-  let fs=Math.max(12, Math.min(wPx/3.5, 30));
+  if(wPx<20) return;                        // 太远看不清就不画
+  /* 字号适中：每行约 6 字、上限 17px，避免字过大或折成竖排单字 */
+  let fs=Math.max(9, Math.min(wPx/6, 17));
   /* 按宽度把文字折成多行（中文逐字断行），写不下就换行 */
   const lines=[]; let cur='';
   ctx.font='bold '+fs+'px sans-serif';
