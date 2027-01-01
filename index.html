@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.8.2 · BUILD 1231-1150</title>
+<title>中国铁路模拟驾驶 v0.8.3 · BUILD 1231-1240</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -36,7 +36,8 @@
      v0.7.9：二等及以上办客站到达广播；发车前关门程序+终点站开门程序与广播；地图「城市」（半径/中心/标语权重编辑、淡蓝辐射圈、蓝底白字框城市名），房屋高楼改由城市区域驱动、50%挂醒目换行横幅（城市名+标语名）
      v0.8.0：地图城市按比例尺过滤（参考线≥100km 只留半径≥10 的城市，≥200km 全隐藏）；修复驾驶地图 drawMapCities 未传 layout 形参；核验城市已随备份全部与导出地图/导入往返
      v0.8.1：修标语字号过大（上限 30→17px、每行约 6 字）；修标语在城市间乱串（cityAtWorld 只搜当前锚线地图且多圆重叠取最近圆心）
-     v0.8.2：任务编辑器加「车站广播」栏，上传两段 wav（到站开门后 / 开车前 2 分钟），对所有办客车站生效；取消程序默认到站 TTS 广播 -->
+     v0.8.2：任务编辑器加「车站广播」栏，上传两段 wav（到站开门后 / 开车前 2 分钟），对所有办客车站生效；取消程序默认到站 TTS 广播
+     v0.8.3：车站广播改为每站独立上传（stationWavs，始发仅开车音/终到仅到站音/技停不支持）；修城市标语跨城错位——cityAtWorld 改用固定布局站点锚点按里程插值，绥德任务不再全显示北京标语 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -289,7 +290,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.8.2 · BUILD 1231-1150</div>
+<div class="sb-sub">RAIL SIM v0.8.3 · BUILD 1231-1240</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -484,20 +485,11 @@ Esc 暂停 / 继续
 <img id="headboard-preview" alt="水牌预览" style="display:none;max-height:90px;margin-top:8px;border:1px solid #334155;border-radius:6px">
 </div>
 <div class="row" style="display:block">
-<label style="display:block;margin-bottom:6px">车站广播（wav，所有办客车站生效）</label>
+<label style="display:block;margin-bottom:6px">车站广播（wav，每个办客车站单独上传）</label>
 <div style="font-size:12px;color:#94a3b8;line-height:1.6;margin-bottom:6px">
-  上传两段 wav 音频：办客车站到站开门之后播报、距离开车只有 2 分钟时播报。不上传则不播报（程序默认到站广播已取消）。
+  每个办客车站可分别上传「到站开门后」与「开车前 2 分钟」两段 wav；技停车站不支持，始发站只有开车音，终到站只有到站音。不上传则不播报（程序默认到站广播已取消）。
 </div>
-<div class="row"><label>到站开门后</label>
-  <input type="file" id="task-arrival-wav" accept=".wav,audio/wav">
-  <button class="btn sm gray" id="task-arrival-wav-clear" type="button">清除</button>
-</div>
-<div class="row" style="display:block"><div id="arrival-wav-st" style="font-size:12px;color:#7dd3fc"></div></div>
-<div class="row"><label>开车前2分钟</label>
-  <input type="file" id="task-depart-wav" accept=".wav,audio/wav">
-  <button class="btn sm gray" id="task-depart-wav-clear" type="button">清除</button>
-</div>
-<div class="row" style="display:block"><div id="depart-wav-st" style="font-size:12px;color:#7dd3fc"></div></div>
+<div id="station-wav-list" style="max-height:260px;overflow-y:auto;border:1px solid #334155;border-radius:8px;padding:6px"></div>
 </div>
 <h2>时刻表（HHMM）</h2>
 <div style="max-height:280px;overflow-y:auto;border:1px solid #334155;border-radius:8px">
@@ -1916,11 +1908,49 @@ function cityActiveMap(){
   const ln=ak&&LINES[ak];
   return (ln&&lineMapCfg(ln).name)||MAP_SEL;
 }
-/* 世界点落在哪座城市圆内（半径 r km → r*200 世界单位）。
+/* 城市坐标保存在「无任务锚线的固定地图布局」坐标系里（用户在地图页编辑城市时
+   mapAnchorKey 为空、firstKey=''），而 3D 里程 s 与任务锚线 dir 可能不同。
+   建立「3D 世界里程 s ↔ 固定布局站点地图坐标」锚点表，按里程插值出布景点在
+   城市坐标系下的真实地图位置，避免 worldToMapKm 用锚线 dir 旋转造成整体错位
+   （如绥德任务却全判成北京市标语）。 */
+let CITY_ANCHORS=null;
+function rebuildCityAnchors(){
+  CITY_ANCHORS=null;
+  if(typeof STATION_DEFS==='undefined'||!STATION_DEFS||STATION_DEFS.length<2) return;
+  if(typeof buildMapLayout!=='function') return;
+  let lay;
+  try{ lay=buildMapLayout(cityActiveMap(), [], ''); }catch(e){ return; }
+  const mpos=new Map();
+  for(const L of (lay.lines||[])) for(const st of (L.stations||[])){
+    if(!mpos.has(st.name)) mpos.set(st.name,st);
+  }
+  const anc=[];
+  for(const st of STATION_DEFS){
+    const m=mpos.get(st.name);
+    if(!m) continue;
+    anc.push({s:st.center,mx:m.x,my:m.y,nx:m.nx,ny:m.ny});
+  }
+  if(anc.length>=2) CITY_ANCHORS=anc;
+}
+/* 布景世界点落在哪座城市圆内（半径 r km）。
+   传了里程 s 时优先用固定布局锚点插值出的城市坐标系位置；否则退回 worldToMapKm。
    只搜当前地图的城市，且多圆重叠时取【圆心最近】的那座——
    保证一座城市范围内只会显示该城市自己的标语，不串到邻城。 */
-function cityAtWorld(wx,wz){
-  const m=worldToMapKm(wx,wz);
+function cityAtWorld(wx,wz,sPos,off){
+  let m;
+  if(sPos!=null && CITY_ANCHORS && CITY_ANCHORS.length>=2){
+    const A=CITY_ANCHORS;
+    let i=0;
+    while(i<A.length-2 && A[i+1].s < sPos) i++;
+    const a=A[i], b=A[Math.min(A.length-1,i+1)];
+    const t=(b.s>a.s)?Math.max(0,Math.min(1,(sPos-a.s)/(b.s-a.s))):0;
+    const cx=a.mx+(b.mx-a.mx)*t, cy=a.my+(b.my-a.my)*t;
+    const nx=a.nx+(b.nx-a.nx)*t, ny=a.ny+(b.ny-a.ny)*t;
+    const nl=Math.hypot(nx,ny)||1, offKm=(off||0)/MAP_WORLD_PER_KM;
+    m={x:cx+offKm*nx/nl, y:cy+offKm*ny/nl};
+  }else{
+    m=worldToMapKm(wx,wz);
+  }
   const mn=cityActiveMap();
   let best=null,bd=1e9;
   for(const c of CITIES){
@@ -1984,6 +2014,7 @@ function citySceneryOk(s,offset){
 function buildScenery(){
   rebuildWaters();
   buildTerrain();          // 先生成山体/隧道，城市布景才能避开山体占地与隧道
+  rebuildCityAnchors();    // 固定布局站点锚点，供城市标语按真实坐标系归属
   SCENERY.length=0;
   let s=30, ci=0;
   while(s<TRACK_END-30){
@@ -1996,7 +2027,7 @@ function buildScenery(){
        城市范围内高楼与小房屋交错布置（各占一半），都与道路/水系/车站/山体错开。 */
     const offCity=18+Math.random()*80;
     const wT=trackToWorld(side*offCity,s);
-    const city=cityAtWorld(wT.x,wT.z);
+    const city=cityAtWorld(wT.x,wT.z,s,side*offCity);
     if(city){
       const off=offCity;
       if(citySceneryOk(s,off)){
@@ -4883,10 +4914,30 @@ function stationWavKey(st,kind){
   const t=TASKS[currentTaskKey]||{};
   return (currentTaskKey||'')+'|'+st.name+'|'+(kind==='depart'?schedAbsMin(st.dep,gameTimeMin):'arr')+'|'+ String(t._broadcastVer||'');
 }
-function stationArrivalWavOf(st){
-  if(!st || !st.stop || st.techStop) return '';            // 只办客站
+/* 任务的办客站名序列（stop && !techStop）与某站在广播上的角色：
+   始发站只有开车音、终到站只有到站音、中间办客站两者都有；技停/通过站不支持 */
+function passengerStopNames(task){
+  const sch=(task&&task.schedule)||[];
+  return sch.filter(s=>s.stop&&!s.techStop).map(s=>String(s.name||'').trim());
+}
+function stationWavRole(st,task){
+  if(!st || !st.stop || st.techStop) return null;
+  const names=passengerStopNames(task||TASKS[currentTaskKey]);
+  if(!names.length) return null;
+  const nm=String(st.name||'').trim();
+  if(nm===names[0]) return 'origin';
+  if(names.length>1 && nm===names[names.length-1]) return 'terminal';
+  return 'mid';
+}
+function stationWavOf(st,kind){
   const task=TASKS[currentTaskKey];
-  return (task&&task.arrivalWav)||'';
+  if(!task||!task.stationWavs) return '';
+  const e=task.stationWavs[st.name];
+  return (e&&e[kind])||'';
+}
+function stationArrivalWavOf(st){
+  if(stationWavRole(st)==='origin') return '';              // 始发站无到站音
+  return stationWavOf(st,'arrival');
 }
 function stationArrivalBroadcast(st){
   if(!st || !st.stop || st.techStop) return;
@@ -4897,19 +4948,20 @@ function stationArrivalBroadcast(st){
   stationWavFired.arrival.add(k);
   playStationWav(src);
 }
-/* 每帧检查：办客站停站期间，距开车 <=2 分钟时播一次开车前广播 */
+/* 每帧检查：办客站停站期间，距开车 <=2 分钟时播一次开车前广播（终到站无开车音） */
 function checkDepart2MinWav(){
   const st=lastStoppedStation;
   if(!st || !st.stop || st.techStop) return;
+  if(stationWavRole(st)==='terminal') return;
   if(gameState!=='BOARDING'&&gameState!=='BOARDED'&&gameState!=='WAITING'&&gameState!=='STOPPED') return;
-  const task=TASKS[currentTaskKey];
-  if(!task||!task.departWav) return;
+  const src=stationWavOf(st,'depart');
+  if(!src) return;
   const depMin=(st._hiddenTech&&st._depOverride!=null)?st._depOverride:schedAbsMin(st.dep,gameTimeMin);
   if(depMin-gameTimeMin>2+1e-9) return;
   const k=stationWavKey(st,'depart');
   if(stationWavFired.depart.has(k)) return;
   stationWavFired.depart.add(k);
-  playStationWav(task.departWav);
+  playStationWav(src);
 }
 
 
@@ -6299,8 +6351,10 @@ function renderTimetableEditor(sched){
         if(e.target.checked){ sc.stop=true; const sb=tbody.querySelector('.cb-stop[data-i="'+i+'"]'); if(sb)sb.checked=true; }
       }
       else sc[f]=+e.target.value||0;
+      if(f==='stop'||f==='techStop') renderStationWavEditor();
     });
   });
+  renderStationWavEditor();
 }
 
 function openEditor(taskKey){
@@ -6324,9 +6378,7 @@ function openEditor(taskKey){
   const hbFile=document.getElementById('task-headboard');
   if(hbPrev){ if(task.headboard){hbPrev.src=task.headboard;hbPrev.style.display='block';} else {hbPrev.removeAttribute('src');hbPrev.style.display='none';} }
   if(hbFile)hbFile.value='';
-  const af=document.getElementById('task-arrival-wav'), df=document.getElementById('task-depart-wav');
-  if(af)af.value=''; if(df)df.value='';
-  updateWavStatus();
+  renderStationWavEditor();
   renderViaEditor();
   refreshViaPreview();
   showScreen(editorUI);
@@ -6446,40 +6498,72 @@ document.getElementById('task-headboard').addEventListener('change',e=>{
   reader.readAsDataURL(file);
 });
 
-// 车站广播 wav：读为 DataURL 存进任务对象（到站开门后 / 开车前2分钟）
-function updateWavStatus(){
+// 车站广播 wav：每站独立上传（task.stationWavs[站名]={arrival,arrivalName,depart,departName}）
+// 始发站只有开车音、终到站只有到站音、中间办客站两者都有；技停/通过站不支持
+function renderStationWavEditor(){
+  const box=document.getElementById('station-wav-list');
+  if(!box) return;
   const task=TASKS[editingTaskKey];
-  const a=document.getElementById('arrival-wav-st'), d=document.getElementById('depart-wav-st');
-  if(a) a.textContent = (task&&task.arrivalWav)?('已上传：到站开门后播报（'+(task.arrivalWavName||'wav')+'）'):'未上传：到站开门后不播报';
-  if(d) d.textContent = (task&&task.departWav)?('已上传：开车前 2 分钟播报（'+(task.departWavName||'wav')+'）'):'未上传：开车前 2 分钟不播报';
+  if(!task) { box.innerHTML=''; return; }
+  if(!task.stationWavs || typeof task.stationWavs!=='object') task.stationWavs={};
+  const names=passengerStopNames(task);
+  if(!names.length){ box.innerHTML='<div style="color:#94a3b8;font-size:12px;padding:6px">暂无办客车站，请先经由并勾选停靠站</div>'; return; }
+  const slot=(nm,kind,label)=>{
+    const e=task.stationWavs[nm]||{};
+    const has=!!e[kind];
+    return '<div style="display:flex;align-items:center;gap:6px;margin:3px 0">'+
+      '<span style="font-size:12px;color:#cbd5e1;width:64px">'+label+'</span>'+
+      '<input type="file" class="sw-file" data-st="'+esc(nm)+'" data-kind="'+kind+'" accept=".wav,audio/wav" style="flex:1;font-size:12px">'+
+      '<button class="btn sm gray sw-clear" data-st="'+esc(nm)+'" data-kind="'+kind+'" type="button">清除</button>'+
+      '<span style="font-size:11px;color:'+(has?'#7dd3fc':'#64748b')+';width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+
+        (has?('已上传 '+(e[kind+'Name']||'wav')):'未上传')+'</span></div>';
+  };
+  let h='';
+  names.forEach((nm,i)=>{
+    const role=(i===0)?'始发站':(i===names.length-1&&names.length>1)?'终到站':'中间站';
+    const tag=(role==='始发站'?'（仅开车音）':role==='终到站'?'（仅到站音）':'');
+    h+='<div style="border-bottom:1px solid #1e293b;padding:6px 2px">'+
+       '<div style="font-size:13px;color:#e2e8f0;font-weight:bold;margin-bottom:3px">'+esc(nm)+' <span style="font-size:11px;color:#94a3b8;font-weight:normal">'+role+tag+'</span></div>';
+    if(role!=='始发站') h+=slot(nm,'arrival','到站开门后');
+    if(role!=='终到站') h+=slot(nm,'depart','开车前2分钟');
+    h+='</div>';
+  });
+  box.innerHTML=h;
 }
-function bindWavInput(inputId,field,nameField){
-  const el=document.getElementById(inputId);
-  if(!el) return;
-  el.addEventListener('change',e=>{
-    const file=e.target.files&&e.target.files[0];
+(function bindStationWavEvents(){
+  const box=document.getElementById('station-wav-list');
+  if(!box) return;
+  box.addEventListener('change',e=>{
+    const el=e.target;
+    if(!el.classList.contains('sw-file')) return;
+    const file=el.files&&el.files[0];
     if(!file) return;
     if(!/\.wav$/i.test(file.name) && !/wav/i.test(file.type)){
       alert('请上传 .wav 格式的音频'); el.value=''; return;
     }
+    const st=el.dataset.st, kind=el.dataset.kind;
     const reader=new FileReader();
     reader.onload=()=>{
       const task=TASKS[editingTaskKey];
       if(!task) return;
-      task[field]=reader.result; task[nameField]=file.name;
-      updateWavStatus();
+      if(!task.stationWavs) task.stationWavs={};
+      if(!task.stationWavs[st]) task.stationWavs[st]={};
+      task.stationWavs[st][kind]=reader.result;
+      task.stationWavs[st][kind+'Name']=file.name;
+      renderStationWavEditor();
     };
     reader.readAsDataURL(file);
   });
-}
-bindWavInput('task-arrival-wav','arrivalWav','arrivalWavName');
-bindWavInput('task-depart-wav','departWav','departWavName');
-(function bindWavClear(){
-  const a=document.getElementById('task-arrival-wav-clear'), d=document.getElementById('task-depart-wav-clear');
-  if(a) a.onclick=()=>{ const t=TASKS[editingTaskKey]; if(t){t.arrivalWav='';t.arrivalWavName='';}
-    const el=document.getElementById('task-arrival-wav'); if(el)el.value=''; updateWavStatus(); };
-  if(d) d.onclick=()=>{ const t=TASKS[editingTaskKey]; if(t){t.departWav='';t.departWavName='';}
-    const el=document.getElementById('task-depart-wav'); if(el)el.value=''; updateWavStatus(); };
+  box.addEventListener('click',e=>{
+    const el=e.target;
+    if(!el.classList.contains('sw-clear')) return;
+    const task=TASKS[editingTaskKey];
+    const st=el.dataset.st, kind=el.dataset.kind;
+    if(task&&task.stationWavs&&task.stationWavs[st]){
+      task.stationWavs[st][kind]=''; task.stationWavs[st][kind+'Name']='';
+    }
+    renderStationWavEditor();
+  });
 })();
 
 // 把编辑器里的经由写回任务对象并校验：能拼成一条完整线路才允许保存
@@ -6537,8 +6621,7 @@ document.getElementById('saveas-task-btn').addEventListener('click',()=>{
     locoModel:src.locoModel, locoNo:src.locoNo, locoOwner:src.locoOwner,
     carModel:src.carModel, crew:src.crew,
     trainOrigin:src.trainOrigin, trainTerminus:src.trainTerminus,
-    arrivalWav:src.arrivalWav||'', arrivalWavName:src.arrivalWavName||'',
-    departWav:src.departWav||'', departWavName:src.departWavName||''
+    stationWavs:src.stationWavs?JSON.parse(JSON.stringify(src.stationWavs)):{}
   };
   saveTasks();
   selTaskKey=newKey;
@@ -7071,8 +7154,7 @@ function exportTask(key){
       locoModel:task.locoModel||'', locoNo:task.locoNo||'', locoOwner:task.locoOwner||'',
       carModel:task.carModel||'', crew:task.crew||'',
       trainOrigin:task.trainOrigin||'', trainTerminus:task.trainTerminus||'',
-      arrivalWav:task.arrivalWav||'', arrivalWavName:task.arrivalWavName||'',
-      departWav:task.departWav||'', departWavName:task.departWavName||''
+      stationWavs:task.stationWavs?clone(task.stationWavs):{}
     },
     lines: linesObj
   });
@@ -7252,8 +7334,7 @@ function commitImportedTask(t, via, lineKey){
     locoModel:t.locoModel||'', locoNo:t.locoNo||'', locoOwner:t.locoOwner||'',
     carModel:t.carModel||'', crew:t.crew||'',
     trainOrigin:t.trainOrigin||'', trainTerminus:t.trainTerminus||'',
-    arrivalWav:t.arrivalWav||'', arrivalWavName:t.arrivalWavName||'',
-    departWav:t.departWav||'', departWavName:t.departWavName||''
+    stationWavs:t.stationWavs?clone(t.stationWavs):{}
   };
   let taskKey = findTaskKey(lineKey, t.trainNo);
   let taskMsg;
@@ -7358,8 +7439,7 @@ function importBundlePack(pack){
       locoModel:t.locoModel||'', locoNo:t.locoNo||'', locoOwner:t.locoOwner||'',
       carModel:t.carModel||'', crew:t.crew||'',
       trainOrigin:t.trainOrigin||'', trainTerminus:t.trainTerminus||'',
-      arrivalWav:t.arrivalWav||'', arrivalWavName:t.arrivalWavName||'',
-      departWav:t.departWav||'', departWavName:t.departWavName||''
+      stationWavs:t.stationWavs?clone(t.stationWavs):{}
     };
     nt++;
   }
