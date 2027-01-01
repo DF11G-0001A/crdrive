@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-<title>中国铁路模拟驾驶 v0.8.5 · BUILD 1242</title>
+<title>中国铁路模拟驾驶 v0.8.6 · BUILD 1243</title>
 <!-- v0.2.0：修复跨零点发车判定；新增暂停 / 进度存档；主页改为全屏菜单，线路与任务分开选择
      v0.3.0：导入导出闭环。导出 = 线路 / 任务（内嵌线路）/ 全量备份 三种 txt；
              导入自动识别类型，任务包里的线路本地没有就一起导入，有就挂到那条线路上
@@ -39,7 +39,8 @@
      v0.8.2：任务编辑器加「车站广播」栏，上传两段 wav（到站开门后 / 开车前 2 分钟），对所有办客车站生效；取消程序默认到站 TTS 广播
      v0.8.3：车站广播改为每站独立上传（stationWavs，始发仅开车音/终到仅到站音/技停不支持）；修城市标语跨城错位——cityAtWorld 改用固定布局站点锚点按里程插值，绥德任务不再全显示北京标语
      v0.8.4：始发/终到站角色改按时刻表首尾站判定（stationWavRoleByName），时刻表首站为技停时不把其下一办客站误判为始发站
-     v0.8.5：始发站改为玩家自己关门（BOARDED 待关门，不再自动 CLOSING）；wav 上传压缩为 8kHz 单声道并立即 saveTasks，解决 localStorage 超额静默丢失；城市横幅概率 50%→25% -->
+     v0.8.5：始发站改为玩家自己关门（BOARDED 待关门，不再自动 CLOSING）；wav 上传压缩为 8kHz 单声道并立即 saveTasks，解决 localStorage 超额静默丢失；城市横幅概率 50%→25%
+     v0.8.6：修驾驶地图城市与铁路网整体错位——新增 cityLayoutXform 把城市固定布局坐标经同名站最小二乘相似变换映射到当前地图布局，绘制/命中/新建/移动统一走变换 -->
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:#05070d;color:#fff;
@@ -292,7 +293,7 @@ line-height:1.5;text-align:right;font-family:monospace;pointer-events:none}
 <aside id="sidebar">
 <div class="sb-brand">
 <div class="sb-title">中国铁路<br>模拟驾驶</div>
-<div class="sb-sub">RAIL SIM v0.8.5 · BUILD 1242</div>
+<div class="sb-sub">RAIL SIM v0.8.6 · BUILD 1243</div>
 </div>
 <nav class="sb-nav">
 <button class="nav-btn" data-page="drive"><span class="nb-i">▸</span>快速驾驶</button>
@@ -2004,6 +2005,53 @@ function cityAtWorld(wx,wz,sPos,off){
     if(d<=(c.r||0) && d<bd){ bd=d; best=c; }
   }
   return best;
+}
+/* ===== 城市坐标（固定布局）↔ 地图布局坐标 的相似变换 =====
+   城市 CITIES 的 (x,y) 保存在「无任务锚线的固定地图布局」坐标系
+   （buildMapLayout(mn,[],'')，与 CITY_ANCHORS 同源），而驾驶地图 / 主页地图
+   会以任务锚线为第一条线（firstKey=mapAnchorKey()），整张图相对固定布局
+   平移（+可能旋转/缩放）。直接用城市坐标画到地图视图上就会整体错位
+   （如 T7 绥德任务：北京市跑到榆林、其余城市一起平移）。
+   用两布局的同名站最小二乘拟合复数相似变换 z'=a*z+b（a 含旋转+缩放，b 含平移），
+   按 layout 对象缓存（WeakMap），绘制/命中/新建/移动统一走它，存储仍为固定布局坐标。 */
+const CITY_XFORM_CACHE=new WeakMap();
+function cityLayoutXform(layout){
+  if(!layout) return {aRe:1,aIm:0,bRe:0,bIm:0};
+  const cached=CITY_XFORM_CACHE.get(layout);
+  if(cached) return cached;
+  const ident={aRe:1,aIm:0,bRe:0,bIm:0};
+  let fix;
+  try{ fix=buildMapLayout(layout.name||MAP_SEL, [], ''); }catch(e){ CITY_XFORM_CACHE.set(layout,ident); return ident; }
+  const fp=new Map(), cp=new Map();
+  for(const l of (fix.lines||[])) for(const s of (l.stations||[])) if(!fp.has(s.name)) fp.set(s.name,s);
+  for(const l of (layout.lines||[])) for(const s of (l.stations||[])) if(!cp.has(s.name)) cp.set(s.name,s);
+  const pairs=[];
+  for(const [nm,f] of fp){ const c=cp.get(nm); if(c) pairs.push({f,c}); }
+  if(pairs.length<2){ CITY_XFORM_CACHE.set(layout,ident); return ident; }
+  let sx=0,sy=0,tx=0,ty=0,n=pairs.length;
+  for(const p of pairs){sx+=p.f.x;sy+=p.f.y;tx+=p.c.x;ty+=p.c.y;}
+  const fx=sx/n,fy=sy/n,cx=tx/n,cy=ty/n;
+  let re=0,im=0,den=0;
+  for(const p of pairs){
+    const dzx=p.f.x-fx,dzy=p.f.y-fy,dwx=p.c.x-cx,dwy=p.c.y-cy;
+    re+=dzx*dwx+dzy*dwy; im+=dzy*dwx-dzx*dwy; den+=dzx*dzx+dzy*dzy;
+  }
+  if(den<1e-9){ CITY_XFORM_CACHE.set(layout,ident); return ident; }
+  const aRe=re/den,aIm=im/den;
+  const bRe=cx-(aRe*fx-aIm*fy), bIm=cy-(aRe*fy+aIm*fx);
+  const xf={aRe,aIm,bRe,bIm};
+  CITY_XFORM_CACHE.set(layout,xf);
+  return xf;
+}
+function cityFixToLayout(x,y,xf){
+  if(!xf) return {x,y};
+  return {x:xf.aRe*x-xf.aIm*y+xf.bRe, y:xf.aIm*x+xf.aRe*y+xf.bIm};
+}
+function cityLayoutToFix(x,y,xf){
+  if(!xf) return {x,y};
+  const d=xf.aRe*xf.aRe+xf.aIm*xf.aIm;
+  const dx=x-xf.bRe, dy=y-xf.bIm;
+  return {x:(dx*xf.aRe+dy*xf.aIm)/d, y:(dy*xf.aRe-dx*xf.aIm)/d};
 }
 /* 按权重占比随机挑一条标语文本；无标语返回空 */
 function pickCitySlogan(city){
@@ -8556,10 +8604,11 @@ function drawMapCities(g,w,h,v,edit,layout){
   const minR=(ref>=100)?10:0;                // 比例尺到 100km 起只保留半径 >=10 的城市
   const P=(x,y)=>mapW2S(x,y,w,h,v);
   const mn=(edit&&MAP_SEL)?MAP_SEL:(layout?layout.name:MAP_SEL);
+  const xf=cityLayoutXform(layout);
   for(const c of CITIES){
     if(c.map!==mn) continue;
     if((c.r||0)<minR) continue;
-    const p=P(c.x,c.y), rad=Math.max(6,(c.r||0)*v.zoom);
+    const q=cityFixToLayout(c.x,c.y,xf), p=P(q.x,q.y), rad=Math.max(6,(c.r||0)*v.zoom);
     const sel=!!(MAP_SEL_CITY&&MAP_SEL_CITY.name===c.name&&MAP_SEL_CITY.map===c.map);
     const showRad=(CITY_EDIT_ON&&(sel||CITY_RADIUS_EDIT))||CITY_MOVE_MODE;
     if(showRad){
@@ -11194,9 +11243,11 @@ function cityFind(name,map){
 }
 function cityHit(cv2,e,v){
   const p=mapCanvasPt(cv2,e); let best=null,bd=16;
+  const xf=cityLayoutXform(MAP_LAYOUT_CACHE);
   for(const c of CITIES){
     if(c.map!==MAP_SEL) continue;
-    const q=mapW2S(c.x,c.y,cv2.width,cv2.height,v);
+    const f=cityFixToLayout(c.x,c.y,xf);
+    const q=mapW2S(f.x,f.y,cv2.width,cv2.height,v);
     const d=Math.hypot(q.x-p.x,q.y-p.y);
     if(d<bd){bd=d;best=c;}
   }
@@ -11211,7 +11262,8 @@ function citySelect(c){
 function cityNewAt(wx,wy){
   let n=1, nm='新城市';
   while(CITIES.some(c=>c.name===nm&&c.map===MAP_SEL)){ nm='新城市'+(++n); }
-  const c={ name:nm, x:wx, y:wy, r:8, map:MAP_SEL,
+  const f=cityLayoutToFix(wx,wy,cityLayoutXform(MAP_LAYOUT_CACHE));
+  const c={ name:nm, x:f.x, y:f.y, r:8, map:MAP_SEL,
             slogans:[{text:'欢迎您',weight:1}] };
   CITIES.push(c); saveCities();
   citySelect(c);
@@ -11327,7 +11379,8 @@ function citySloganEditor(){
     if(!dragging||!CITY_MOVE_MODE||!MAP_SEL_CITY) return;
     const c=cityFind(MAP_SEL_CITY.name,MAP_SEL_CITY.map); if(!c)return;
     const p=mapCanvasPt(cv2,e), v=MAP_VIEW_HOME;
-    c.x=v.cx+(p.x-cv2.width/2)/v.zoom; c.y=v.cy+(p.y-cv2.height/2)/v.zoom;
+    const f=cityLayoutToFix(v.cx+(p.x-cv2.width/2)/v.zoom, v.cy+(p.y-cv2.height/2)/v.zoom, cityLayoutXform(MAP_LAYOUT_CACHE));
+    c.x=f.x; c.y=f.y;
     saveCities(); renderMapCanvas();
   });
   window.addEventListener('mouseup',()=>{dragging=false;});
